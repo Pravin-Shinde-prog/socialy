@@ -1,6 +1,8 @@
 import mongoose from 'mongoose'
 import Post from '../models/Post.js'
+import SavedPost from '../models/SavedPost.js'
 import User from '../models/User.js'
+import { createNotification } from '../utils/createNotification.js'
 
 const MAX_CAPTION_LENGTH = 2200
 const DEFAULT_PAGE = 1
@@ -97,23 +99,67 @@ async function listPosts(response, filter, pagination) {
   }
 }
 
+async function getHiddenUserIds(currentUser) {
+  const followingIds = Array.isArray(currentUser.following) ? currentUser.following : []
+  const blockedIds = Array.isArray(currentUser.blockedUsers) ? currentUser.blockedUsers : []
+  const restrictedUsers = await User.find({
+    $or: [
+      { isPrivate: true, _id: { $ne: currentUser._id, $nin: followingIds } },
+      { blockedUsers: currentUser._id },
+    ],
+  }).select('_id').lean()
+
+  const hidden = new Map()
+  for (const id of blockedIds) {
+    if (!id.equals?.(currentUser._id) && id.toString() !== currentUser._id.toString()) {
+      hidden.set(id.toString(), id)
+    }
+  }
+  for (const entry of restrictedUsers) {
+    if (entry?._id && entry._id.toString() !== currentUser._id.toString()) {
+      hidden.set(entry._id.toString(), entry._id)
+    }
+  }
+  return [...hidden.values()]
+}
+
 export async function getFeed(request, response) {
+  if (!request.user) {
+    return response.status(401).json({ success: false, message: 'Authentication is required.' })
+  }
   const pagination = parsePagination(request.query)
   if (pagination.error) {
     return response.status(400).json({ success: false, message: pagination.error })
   }
-  return listPosts(response, {}, pagination.value)
+  try {
+    const hiddenUserIds = await getHiddenUserIds(request.user)
+    const filter = hiddenUserIds.length ? { user: { $nin: hiddenUserIds } } : {}
+    return listPosts(response, filter, pagination.value)
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to fetch posts right now.' })
+  }
 }
 
 export async function getExplorePosts(request, response) {
+  if (!request.user) {
+    return response.status(401).json({ success: false, message: 'Authentication is required.' })
+  }
   const pagination = parsePagination(request.query)
   if (pagination.error) {
     return response.status(400).json({ success: false, message: pagination.error })
   }
-  return listPosts(response, { user: { $ne: request.user._id } }, pagination.value)
+  try {
+    const hiddenUserIds = await getHiddenUserIds(request.user)
+    return listPosts(response, { user: { $nin: [request.user._id, ...hiddenUserIds] } }, pagination.value)
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to fetch explore posts right now.' })
+  }
 }
 
 export async function getUserPosts(request, response) {
+  if (!request.user) {
+    return response.status(401).json({ success: false, message: 'Authentication is required.' })
+  }
   const { userId } = request.params
   if (!mongoose.isValidObjectId(userId)) {
     return response.status(400).json({ success: false, message: 'User ID is invalid.' })
@@ -125,10 +171,27 @@ export async function getUserPosts(request, response) {
   }
 
   try {
-    const userExists = await User.exists({ _id: userId })
-    if (!userExists) {
+    const targetUser = await User.findById(userId).select('_id isPrivate followers blockedUsers')
+    if (!targetUser) {
       return response.status(404).json({ success: false, message: 'User not found.' })
     }
+
+    const requesterId = request.user._id
+    const requesterBlocked = Array.isArray(request.user.blockedUsers)
+      && request.user.blockedUsers.some((id) => id.equals(targetUser._id))
+    const targetBlockedRequester = Array.isArray(targetUser.blockedUsers)
+      && targetUser.blockedUsers.some((id) => id.equals(requesterId))
+    if (requesterBlocked || targetBlockedRequester) {
+      return response.status(403).json({ success: false, message: 'Posts from this account are unavailable.' })
+    }
+
+    const isOwner = targetUser._id.equals(requesterId)
+    const isFollower = (Array.isArray(targetUser.followers) && targetUser.followers.some((id) => id.equals(requesterId)))
+      || (Array.isArray(request.user.following) && request.user.following.some((id) => id.equals(targetUser._id)))
+    if (targetUser.isPrivate && !isOwner && !isFollower) {
+      return response.status(403).json({ success: false, message: 'This account is private.' })
+    }
+
     return listPosts(response, { user: userId }, pagination.value)
   } catch {
     return response.status(500).json({ success: false, message: 'Unable to fetch user posts right now.' })
@@ -147,18 +210,41 @@ export async function likePost(request, response) {
   if (id.error) return response.status(400).json(id.error)
 
   try {
+    const existingPost = await Post.findById(id.value).select('user').lean()
+    if (!existingPost) return response.status(404).json({ success: false, message: 'Post not found.' })
+    if (!existingPost.user.equals(request.user._id)) {
+      const postOwner = await User.findById(existingPost.user).select('blockedUsers').lean()
+      const blocked = (request.user.blockedUsers ?? []).some((blockedId) => blockedId.equals(existingPost.user))
+        || (postOwner?.blockedUsers ?? []).some((blockedId) => blockedId.equals(request.user._id))
+      if (blocked) {
+        return response.status(403).json({ success: false, message: 'You cannot interact with this post.' })
+      }
+    }
+
     const post = await Post.findByIdAndUpdate(
       id.value,
       { $addToSet: { likes: request.user._id } },
-      { new: true, projection: 'likes' },
+      { new: true, projection: 'likes user' },
     ).lean()
     if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
 
     const likes = [...new Set((post.likes ?? []).map((userId) => userId.toString()))]
+    const liked = likes.includes(request.user._id.toString())
+    if (liked) {
+      await createNotification({
+        recipientId: post.user,
+        senderId: request.user._id,
+        type: 'like',
+        postId: post._id,
+        message: 'liked your post',
+        eventKey: `like:${post._id.toString()}:${request.user._id.toString()}`,
+      })
+    }
+
     return response.status(200).json({
       success: true,
       likeCount: likes.length,
-      liked: likes.includes(request.user._id.toString()),
+      liked,
     })
   } catch {
     return response.status(500).json({ success: false, message: 'Unable to like this post right now.' })
@@ -207,10 +293,28 @@ export async function createComment(request, response) {
   try {
     const post = await Post.findById(id.value)
     if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
+    if (!post.user.equals(request.user._id)) {
+      const postOwner = await User.findById(post.user).select('blockedUsers').lean()
+      const blocked = (request.user.blockedUsers ?? []).some((blockedId) => blockedId.equals(post.user))
+        || (postOwner?.blockedUsers ?? []).some((blockedId) => blockedId.equals(request.user._id))
+      if (blocked) {
+        return response.status(403).json({ success: false, message: 'You cannot comment on this post.' })
+      }
+    }
 
     post.comments.push({ user: request.user._id, text })
     await post.save()
     const comment = post.comments[post.comments.length - 1]
+
+    await createNotification({
+      recipientId: post.user,
+      senderId: request.user._id,
+      type: 'comment',
+      postId: post._id,
+      commentText: comment.text,
+      message: 'commented on your post',
+      eventKey: `comment:${post._id.toString()}:${comment._id.toString()}`,
+    })
 
     return response.status(201).json({
       success: true,
@@ -283,6 +387,14 @@ export async function updatePost(request, response) {
     const post = await Post.findById(id.value)
     if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
     if (!post.user.equals(request.user._id)) {
+      const postOwner = await User.findById(post.user).select('blockedUsers').lean()
+      const blocked = (request.user.blockedUsers ?? []).some((blockedId) => blockedId.equals(post.user))
+        || (postOwner?.blockedUsers ?? []).some((blockedId) => blockedId.equals(request.user._id))
+      if (blocked) {
+        return response.status(403).json({ success: false, message: 'You cannot comment on this post.' })
+      }
+    }
+    if (!post.user.equals(request.user._id)) {
       return response.status(403).json({ success: false, message: 'You can edit only your own posts.' })
     }
 
@@ -310,12 +422,122 @@ export async function deletePost(request, response) {
     const post = await Post.findById(id.value)
     if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
     if (!post.user.equals(request.user._id)) {
+      const postOwner = await User.findById(post.user).select('blockedUsers').lean()
+      const blocked = (request.user.blockedUsers ?? []).some((blockedId) => blockedId.equals(post.user))
+        || (postOwner?.blockedUsers ?? []).some((blockedId) => blockedId.equals(request.user._id))
+      if (blocked) {
+        return response.status(403).json({ success: false, message: 'You cannot comment on this post.' })
+      }
+    }
+    if (!post.user.equals(request.user._id)) {
       return response.status(403).json({ success: false, message: 'You can delete only your own posts.' })
     }
 
     await post.deleteOne()
+    await SavedPost.deleteMany({ post: post._id })
     return response.status(200).json({ success: true, message: 'Post deleted.' })
   } catch {
     return response.status(500).json({ success: false, message: 'Unable to delete this post right now.' })
+  }
+}
+
+export async function savePost(request, response) {
+  const id = validateObjectId(request.params.postId, 'Post ID')
+  if (id.error) return response.status(400).json(id.error)
+
+  try {
+    const post = await Post.findById(id.value).select('_id user').lean()
+    if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
+
+    if (!post.user.equals(request.user._id)) {
+      const postOwner = await User.findById(post.user).select('isPrivate followers blockedUsers').lean()
+      const blocked = (request.user.blockedUsers ?? []).some((blockedId) => blockedId.equals(post.user))
+        || (postOwner?.blockedUsers ?? []).some((blockedId) => blockedId.equals(request.user._id))
+      if (blocked) {
+        return response.status(403).json({ success: false, message: 'You cannot save this post.' })
+      }
+      const isFollower = (postOwner?.followers ?? []).some((followerId) => followerId.equals(request.user._id))
+        || (request.user.following ?? []).some((followedId) => followedId.equals(post.user))
+      if (postOwner?.isPrivate && !isFollower) {
+        return response.status(403).json({ success: false, message: 'This account is private.' })
+      }
+    }
+
+    await SavedPost.updateOne(
+      { user: request.user._id, post: post._id },
+      { $setOnInsert: { user: request.user._id, post: post._id } },
+      { upsert: true },
+    )
+
+    return response.status(200).json({
+      success: true,
+      saved: true,
+      postId: post._id.toString(),
+    })
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to save this post right now.' })
+  }
+}
+
+export async function unsavePost(request, response) {
+  const id = validateObjectId(request.params.postId, 'Post ID')
+  if (id.error) return response.status(400).json(id.error)
+
+  try {
+    await SavedPost.deleteOne({ user: request.user._id, post: id.value })
+    return response.status(200).json({
+      success: true,
+      saved: false,
+      postId: id.value,
+    })
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to unsave this post right now.' })
+  }
+}
+
+export async function getSavedPosts(request, response) {
+  if (!request.user) {
+    return response.status(401).json({ success: false, message: 'Authentication is required.' })
+  }
+  const pagination = parsePagination(request.query)
+  if (pagination.error) {
+    return response.status(400).json({ success: false, message: pagination.error })
+  }
+
+  const { page, limit } = pagination.value
+  try {
+    const hiddenUserIds = await getHiddenUserIds(request.user)
+    const hiddenSet = new Set(hiddenUserIds.map((id) => id.toString()))
+
+    const entries = await SavedPost.find({ user: request.user._id })
+      .sort({ createdAt: -1, _id: -1 })
+      .populate({
+        path: 'post',
+        populate: [
+          { path: 'user', select: ownerProjection },
+          { path: 'comments.user', select: ownerProjection },
+        ],
+      })
+      .exec()
+
+    const visiblePosts = entries
+      .map((entry) => entry.post)
+      .filter((post) => {
+        if (!post || !post.user) return false
+        const ownerId = post.user._id ? post.user._id.toString() : post.user.toString()
+        return !hiddenSet.has(ownerId)
+      })
+
+    const total = visiblePosts.length
+    const start = (page - 1) * limit
+    const posts = visiblePosts.slice(start, start + limit)
+
+    return response.status(200).json({
+      success: true,
+      posts,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    })
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to fetch saved posts right now.' })
   }
 }

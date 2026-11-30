@@ -11,6 +11,13 @@ export interface AuthUser {
   followers: string[]
   following: string[]
   isPrivate: boolean
+  whoCanMessage: 'everyone' | 'following' | 'nobody'
+  activityVisibility: 'everyone' | 'following' | 'nobody'
+  notifyLikes: boolean
+  notifyComments: boolean
+  notifyFollows: boolean
+  theme: 'light' | 'dark'
+  blockedUsers: string[]
   /** Kept as a presentation alias for existing profile and social components. */
   avatar?: string
 }
@@ -38,6 +45,12 @@ export interface ProfileUpdate {
   bio: string
   avatar: string
   isPrivate?: boolean
+  whoCanMessage?: 'everyone' | 'following' | 'nobody'
+  activityVisibility?: 'everyone' | 'following' | 'nobody'
+  notifyLikes?: boolean
+  notifyComments?: boolean
+  notifyFollows?: boolean
+  theme?: 'light' | 'dark'
 }
 
 interface AuthContextValue {
@@ -50,8 +63,10 @@ interface AuthContextValue {
   updateProfile: (details: ProfileUpdate) => Promise<string | null>
   searchUsers: (query: string) => Promise<string | null>
   changeFollow: (targetId: string, follow: boolean) => Promise<string | null>
-  changePassword: (currentPassword: string, newPassword: string) => string | null
-  deleteAccount: () => string | null
+  changeBlock: (targetId: string, block: boolean) => Promise<string | null>
+  refreshMe: () => Promise<void>
+  changePassword: (currentPassword: string, newPassword: string) => Promise<string | null>
+  deleteAccount: (password: string) => Promise<string | null>
   logout: () => void
 }
 
@@ -65,6 +80,21 @@ interface ApiUser {
   followers?: string[]
   following?: string[]
   isPrivate?: boolean
+  whoCanMessage?: 'everyone' | 'following' | 'nobody'
+  activityVisibility?: 'everyone' | 'following' | 'nobody'
+  notifyLikes?: boolean
+  notifyComments?: boolean
+  notifyFollows?: boolean
+  theme?: 'light' | 'dark'
+  blockedUsers?: string[]
+}
+
+interface BlockResponse {
+  success: true
+  blocked: boolean
+  blockedUsers: string[]
+  following?: string[]
+  followers?: string[]
 }
 
 interface AuthResponse {
@@ -104,6 +134,13 @@ function normalizeUser(user: ApiUser): AuthUser {
     followers: Array.isArray(user.followers) ? user.followers : [],
     following: Array.isArray(user.following) ? user.following : [],
     isPrivate: user.isPrivate === true,
+    whoCanMessage: user.whoCanMessage === 'following' || user.whoCanMessage === 'nobody' ? user.whoCanMessage : 'everyone',
+    activityVisibility: user.activityVisibility === 'following' || user.activityVisibility === 'nobody' ? user.activityVisibility : 'everyone',
+    notifyLikes: user.notifyLikes !== false,
+    notifyComments: user.notifyComments !== false,
+    notifyFollows: user.notifyFollows !== false,
+    theme: user.theme === 'dark' ? 'dark' : 'light',
+    blockedUsers: Array.isArray(user.blockedUsers) ? user.blockedUsers : [],
   }
 }
 
@@ -134,6 +171,13 @@ function readLegacyProfiles(): AuthUser[] {
       followers: Array.isArray(value.followers) ? value.followers.filter((id): id is string => typeof id === 'string') : [],
       following: Array.isArray(value.following) ? value.following.filter((id): id is string => typeof id === 'string') : [],
       isPrivate: value.isPrivate === true,
+      whoCanMessage: value.whoCanMessage === 'following' || value.whoCanMessage === 'nobody' ? value.whoCanMessage : 'everyone',
+      activityVisibility: value.activityVisibility === 'following' || value.activityVisibility === 'nobody' ? value.activityVisibility : 'everyone',
+      notifyLikes: value.notifyLikes !== false,
+      notifyComments: value.notifyComments !== false,
+      notifyFollows: value.notifyFollows !== false,
+      theme: value.theme === 'dark' ? 'dark' : 'light',
+      blockedUsers: Array.isArray(value.blockedUsers) ? value.blockedUsers.filter((id): id is string => typeof id === 'string') : [],
     }]
   })
 
@@ -287,6 +331,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             bio: details.bio.trim(),
             profilePicture: details.avatar,
             isPrivate: details.isPrivate ?? user.isPrivate,
+            ...(details.whoCanMessage !== undefined ? { whoCanMessage: details.whoCanMessage } : {}),
+            ...(details.activityVisibility !== undefined ? { activityVisibility: details.activityVisibility } : {}),
+            ...(details.notifyLikes !== undefined ? { notifyLikes: details.notifyLikes } : {}),
+            ...(details.notifyComments !== undefined ? { notifyComments: details.notifyComments } : {}),
+            ...(details.notifyFollows !== undefined ? { notifyFollows: details.notifyFollows } : {}),
+            ...(details.theme !== undefined ? { theme: details.theme } : {}),
           },
         })
         const updatedUser = normalizeUser(response.user)
@@ -326,11 +376,77 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return errorMessage(error)
       }
     },
-    changePassword() {
-      return 'Password changes are not available through the backend yet.'
+    async changeBlock(targetId, block) {
+      if (!user) return 'You need to be logged in to manage blocked users.'
+      if (targetId === user.id) return 'You cannot block yourself.'
+      const token = readToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+      try {
+        const response = await apiRequest<BlockResponse>(`users/${encodeURIComponent(targetId)}/block`, {
+          method: block ? 'POST' : 'DELETE',
+          token,
+        })
+        setUser((current) => current ? {
+          ...current,
+          blockedUsers: response.blockedUsers,
+          ...(response.following ? { following: response.following } : {}),
+          ...(response.followers ? { followers: response.followers } : {}),
+        } : current)
+        setAccounts((current) => current.map((account) => account.id === user.id ? {
+          ...account,
+          blockedUsers: response.blockedUsers,
+          ...(response.following ? { following: response.following } : {}),
+          ...(response.followers ? { followers: response.followers } : {}),
+        } : account))
+        return null
+      } catch (error) {
+        return errorMessage(error)
+      }
     },
-    deleteAccount() {
-      return 'Account deletion is not available through the backend yet.'
+    async refreshMe() {
+      const token = readToken()
+      if (!token) return
+      try {
+        const response = await apiRequest<MeResponse>('auth/me', { token })
+        const refreshed = normalizeUser(response.user)
+        setUser(refreshed)
+        setAccounts((current) => mergeAccount(current, refreshed))
+      } catch {
+        /* Best effort refresh. */
+      }
+    },
+    async changePassword(currentPassword, newPassword) {
+      if (!user) return 'You need to be logged in to change your password.'
+      const token = readToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+      try {
+        await apiRequest<{ success: true; message: string }>('users/me/password', {
+          method: 'PATCH',
+          token,
+          body: { currentPassword, newPassword },
+        })
+        return null
+      } catch (error) {
+        return errorMessage(error)
+      }
+    },
+    async deleteAccount(password) {
+      if (!user) return 'You need to be logged in to delete your account.'
+      const token = readToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+      try {
+        await apiRequest<{ success: true; message: string }>('users/me', {
+          method: 'DELETE',
+          token,
+          body: { password },
+        })
+        clearToken()
+        setSessionError('')
+        setUser(null)
+        return null
+      } catch (error) {
+        return errorMessage(error)
+      }
     },
     logout() {
       clearToken()

@@ -1,14 +1,21 @@
+import http from 'node:http'
 import cors from 'cors'
 import dotenv from 'dotenv'
 import express from 'express'
 import { connectDB } from './config/db.js'
 import authRoutes from './routes/authRoutes.js'
+import messageRoutes from './routes/messageRoutes.js'
+import notificationRoutes from './routes/notificationRoutes.js'
 import postRoutes from './routes/postRoutes.js'
+import storyRoutes from './routes/storyRoutes.js'
+import uploadRoutes from './routes/uploadRoutes.js'
 import userRoutes from './routes/userRoutes.js'
+import { initSocketServer } from './socket/socketServer.js'
 
 dotenv.config()
 
 const app = express()
+const httpServer = http.createServer(app)
 const port = Number(process.env.PORT) || 5000
 const host = '0.0.0.0'
 
@@ -24,25 +31,32 @@ const allowedOrigins = new Set([
   ...configuredClientOrigins,
 ])
 
-app.use(cors({
-  origin(origin, callback) {
-    // Requests without an Origin header (for example curl and health checks) are allowed.
-    const isLocalDevelopmentOrigin = origin
-      ? /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-      : false
+function corsOrigin(origin, callback) {
+  // Requests without an Origin header (for example curl and health checks) are allowed.
+  const isLocalDevelopmentOrigin = origin
+    ? /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+    : false
 
-    if (!origin || allowedOrigins.has(origin) || isLocalDevelopmentOrigin) {
-      callback(null, true)
-      return
-    }
+  if (!origin || allowedOrigins.has(origin) || isLocalDevelopmentOrigin) {
+    callback(null, true)
+    return
+  }
 
-    callback(new Error(`Origin ${origin} is not allowed by CORS`))
-  },
-}))
+  callback(new Error(`Origin ${origin} is not allowed by CORS`))
+}
+
+app.use(cors({ origin: corsOrigin }))
 app.use(express.json())
 app.use('/api/auth', authRoutes)
+app.use('/api', messageRoutes)
+app.use('/api/notifications', notificationRoutes)
 app.use('/api/posts', postRoutes)
+app.use('/api/stories', storyRoutes)
+app.use('/api/uploads', uploadRoutes)
 app.use('/api/users', userRoutes)
+
+const io = initSocketServer(httpServer, { corsOrigin })
+app.set('io', io)
 
 app.get('/api/health', (_request, response) => {
   response.json({
@@ -55,7 +69,7 @@ app.get('/api/health', (_request, response) => {
 async function startServer() {
   try {
     await connectDB()
-    app.listen(port, host, () => {
+    httpServer.listen(port, host, () => {
       console.log(`Socialy API listening on ${host}:${port}`)
     })
   } catch (error) {

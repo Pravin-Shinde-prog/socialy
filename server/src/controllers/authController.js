@@ -124,6 +124,13 @@ export function getMe(request, response) {
       followers: user.followers.map((followerId) => followerId.toString()),
       following: user.following.map((followingId) => followingId.toString()),
       isPrivate: user.isPrivate,
+      whoCanMessage: user.whoCanMessage ?? 'everyone',
+      activityVisibility: user.activityVisibility ?? 'everyone',
+      notifyLikes: user.notifyLikes !== false,
+      notifyComments: user.notifyComments !== false,
+      notifyFollows: user.notifyFollows !== false,
+      theme: user.theme === 'dark' ? 'dark' : 'light',
+      blockedUsers: (user.blockedUsers ?? []).map((blockedId) => blockedId.toString()),
     },
   })
 }

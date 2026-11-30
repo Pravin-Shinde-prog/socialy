@@ -1,36 +1,34 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { io, type Socket } from 'socket.io-client'
 import { getStoredAuthToken, useAuth } from './AuthContext'
-import { apiRequest } from '../api/client'
+import { apiRequest, socketBaseUrl } from '../api/client'
 import { accountToPerson } from '../profileUtils'
 import { readStored, writeStored } from '../storage'
 import type { Person, Post, Story } from '../types'
 
-const GRAPH_KEY = 'socialy-demo-follow-graph'
-const POSTS_KEY = 'socialy-demo-posts'
-const NOTIFICATIONS_KEY = 'socialy-demo-notifications'
-const CONVERSATIONS_KEY = 'socialy-demo-conversations'
-const SAVED_POSTS_KEY = 'socialy-demo-saved-posts'
-const STORIES_KEY = 'socialy-demo-stories'
-const STORY_VIEWS_KEY = 'socialy-demo-story-views'
-const BLOCKS_KEY = 'socialy-demo-blocked-users'
-const REPORTS_KEY = 'socialy-demo-user-reports'
-const FOLLOW_REQUESTS_KEY = 'socialy-demo-follow-requests'
 const LAST_ACTIVE_KEY = 'socialy-demo-last-active'
 type FollowGraph = Record<string, string[]>
 export interface DirectMessage {
   id: string
   senderId: string
+  receiverId?: string
   text: string
   createdAt: string
+  isRead: boolean
   readBy: string[]
 }
 export interface Conversation {
   id: string
   participantId: string
+  participant?: Person
   messages: DirectMessage[]
+  lastMessage?: DirectMessage | null
+  unreadCount: number
+  messagesLoaded?: boolean
+  hasMoreMessages?: boolean
+  messagesPage?: number
   updatedAt: string
 }
-type ConversationStore = Record<string, Conversation[]>
 export interface SocialNotification {
   id: string
   eventKey: string
@@ -38,15 +36,14 @@ export interface SocialNotification {
   actorId: string
   actorUsername: string
   actorAvatar: string
-  type: 'like' | 'comment' | 'follow' | 'follow_request' | 'follow_request_accepted'
+  type: 'follow' | 'like' | 'comment' | 'follow_request' | 'follow_request_accepted'
   postId?: string
+  postImageUrl?: string
+  message?: string
   commentText?: string
   createdAt: string
   read: boolean
 }
-type NotificationStore = Record<string, SocialNotification[]>
-type SavedPostsStore = Record<string, string[]>
-const PREFERENCES_KEY = 'socialy-demo-preferences'
 export interface UserPreferences {
   privateAccount: boolean
   whoCanMessage: 'everyone' | 'following' | 'nobody'
@@ -56,11 +53,6 @@ export interface UserPreferences {
   notifyFollows: boolean
   theme: 'light' | 'dark'
 }
-type PreferencesStore = Record<string, UserPreferences>
-type StoryViewsStore = Record<string, string[]>
-type BlockStore = Record<string, string[]>
-interface UserReport { targetId: string; createdAt: string }
-type ReportStore = Record<string, UserReport[]>
 export interface FollowRequest {
   id: string
   requesterId: string
@@ -68,7 +60,15 @@ export interface FollowRequest {
   createdAt: string
 }
 export interface IncomingFollowRequest extends FollowRequest { requester: Person }
-type FollowRequestStore = Record<string, FollowRequest[]>
+interface ApiFollowRequest {
+  _id: string
+  sender: string | ApiPostUser
+  recipient: string
+  status: 'pending' | 'accepted' | 'rejected'
+  createdAt: string
+}
+interface FollowRequestsResponse { success: true; requests: ApiFollowRequest[] }
+interface FollowRequestMutationResponse { success: true; requested?: boolean; cancelled?: boolean }
 const DEFAULT_PREFERENCES: UserPreferences = { privateAccount: false, whoCanMessage: 'everyone', activityVisibility: 'everyone', notifyLikes: true, notifyComments: true, notifyFollows: true, theme: 'light' }
 const mongoIdPattern = /^[a-f\d]{24}$/i
 
@@ -105,6 +105,234 @@ interface PostsResponse {
 interface PostMutationResponse { success: true; post: ApiPost }
 interface LikeMutationResponse { success: true; likeCount: number; liked: boolean }
 interface CommentMutationResponse { success: true; comment: ApiComment }
+
+interface ApiStory {
+  _id: string
+  user: string | ApiPostUser
+  imageUrl: string
+  viewerCount?: number
+  viewedByMe?: boolean
+  expiresAt: string
+  createdAt: string
+}
+
+interface StoriesResponse { success: true; stories: ApiStory[] }
+interface StoryMutationResponse { success: true; story: ApiStory }
+interface StoryViewResponse { success: true; storyId: string; viewerCount: number; viewed: boolean }
+
+interface ApiNotificationPost {
+  _id: string
+  imageUrl?: string
+  caption?: string
+}
+
+interface ApiNotification {
+  _id: string
+  recipient: string
+  sender: string | ApiPostUser
+  type: 'follow' | 'like' | 'comment'
+  post?: string | ApiNotificationPost | null
+  message?: string
+  commentText?: string
+  eventKey: string
+  isRead: boolean
+  createdAt: string
+}
+
+interface NotificationsResponse {
+  success: true
+  notifications: ApiNotification[]
+  unreadCount: number
+  pagination: { page: number; limit: number; total: number; totalPages: number }
+}
+
+interface UnreadCountResponse { success: true; unreadCount: number }
+interface NotificationReadResponse { success: true; notification: ApiNotification }
+interface MarkAllReadResponse { success: true; modifiedCount: number }
+
+interface ApiMessage {
+  _id: string
+  conversation: string
+  sender: string | ApiPostUser
+  receiver: string | ApiPostUser
+  text: string
+  isRead?: boolean
+  createdAt: string
+}
+
+interface ApiConversation {
+  _id: string
+  participants: Array<string | ApiPostUser>
+  lastMessage?: ApiMessage | null
+  unreadCount?: number
+  updatedAt: string
+}
+
+interface ConversationsResponse { success: true; conversations: ApiConversation[] }
+interface ConversationMutationResponse { success: true; conversation: ApiConversation }
+interface MessagesResponse {
+  success: true
+  messages: ApiMessage[]
+  pagination: { page: number; limit: number; total: number; totalPages: number }
+}
+interface MessageReadResponse { success: true; message: ApiMessage }
+
+function apiMessageToMessage(value: ApiMessage): DirectMessage {
+  const senderId = idString(value.sender)
+  const receiverId = idString(value.receiver)
+  const isRead = value.isRead === true
+  return {
+    id: value._id,
+    senderId,
+    receiverId,
+    text: value.text,
+    createdAt: value.createdAt,
+    isRead,
+    readBy: isRead ? [senderId, receiverId] : [senderId],
+  }
+}
+
+function apiConversationToConversation(value: ApiConversation, currentUserId: string): Conversation {
+  const other = (value.participants ?? []).find((entry) => idString(entry) !== currentUserId)
+  const participantId = other ? idString(other) : currentUserId
+  const participantObj = other && typeof other !== 'string' ? other : null
+  const participant: Person | undefined = participantObj
+    ? {
+      id: idString(participantObj._id),
+      username: participantObj.username,
+      name: participantObj.fullName ?? participantObj.username,
+      avatar: participantObj.profilePicture ?? '',
+    }
+    : undefined
+  const lastMessage = value.lastMessage ? apiMessageToMessage(value.lastMessage) : null
+  return {
+    id: value._id,
+    participantId,
+    participant,
+    messages: [],
+    lastMessage,
+    unreadCount: typeof value.unreadCount === 'number' ? value.unreadCount : 0,
+    messagesLoaded: false,
+    hasMoreMessages: false,
+    messagesPage: 0,
+    updatedAt: value.updatedAt,
+  }
+}
+
+interface ApiProfileConnection {
+  id: string
+  username: string
+  fullName: string
+  profilePicture?: string
+}
+
+export interface RemoteUserProfile {
+  id: string
+  username: string
+  fullName: string
+  bio: string
+  profilePicture: string
+  isPrivate: boolean
+  followerCount: number
+  followingCount: number
+  isFollowing: boolean
+  hasPendingFollowRequest: boolean
+  canViewPosts: boolean
+  followers?: Person[]
+  following?: Person[]
+}
+
+interface UserProfileResponse {
+  success: true
+  user: {
+    id: string
+    username: string
+    fullName: string
+    bio: string
+    profilePicture: string
+    isPrivate: boolean
+    followerCount: number
+    followingCount: number
+    isFollowing: boolean
+    hasPendingFollowRequest?: boolean
+    canViewPosts: boolean
+    followers?: ApiProfileConnection[]
+    following?: ApiProfileConnection[]
+  }
+}
+
+function apiConnectionToPerson(entry: ApiProfileConnection): Person {
+  return {
+    id: entry.id,
+    username: entry.username,
+    name: entry.fullName ?? entry.username,
+    avatar: entry.profilePicture ?? '',
+  }
+}
+
+function mergeMessages(current: DirectMessage[], incoming: DirectMessage[]): DirectMessage[] {
+  return [...new Map([...current, ...incoming].map((message) => [message.id, message])).values()]
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+}
+
+function apiStoryToStory(value: ApiStory): Story {
+  const owner = typeof value.user === 'string' ? { _id: value.user, username: 'unknown' } : value.user
+  const userId = idString(owner._id)
+  return {
+    id: value._id,
+    userId,
+    user: {
+      id: userId,
+      username: owner.username,
+      name: owner.fullName ?? owner.username,
+      avatar: owner.profilePicture ?? '',
+    },
+    image: value.imageUrl,
+    viewerCount: typeof value.viewerCount === 'number' ? value.viewerCount : 0,
+    viewedByMe: value.viewedByMe === true,
+    createdAt: value.createdAt,
+    expiresAt: value.expiresAt,
+  }
+}
+
+function apiNotificationToNotification(value: ApiNotification): SocialNotification {
+  const sender = typeof value.sender === 'string' ? null : value.sender
+  const post = value.post && typeof value.post === 'object' ? value.post : null
+  const postId = value.post ? (typeof value.post === 'string' ? value.post : value.post._id) : undefined
+  return {
+    id: value._id,
+    eventKey: value.eventKey,
+    recipientId: idString(value.recipient),
+    actorId: idString(value.sender),
+    actorUsername: sender?.username ?? 'Socialy user',
+    actorAvatar: sender?.profilePicture ?? '',
+    type: value.type,
+    postId,
+    postImageUrl: post?.imageUrl,
+    message: value.message ?? '',
+    commentText: value.commentText ?? '',
+    createdAt: value.createdAt,
+    read: value.isRead === true,
+  }
+}
+
+function mapApiFollowRequest(entry: ApiFollowRequest): IncomingFollowRequest | null {
+  const senderObj = typeof entry.sender === 'string' ? null : entry.sender
+  const requesterId = idString(entry.sender)
+  if (!senderObj) return null
+  return {
+    id: entry._id,
+    requesterId,
+    targetId: idString(entry.recipient),
+    createdAt: entry.createdAt,
+    requester: {
+      id: requesterId,
+      username: senderObj.username,
+      name: senderObj.fullName ?? senderObj.username,
+      avatar: senderObj.profilePicture ?? '',
+    },
+  }
+}
 
 function idString(value: string | { _id?: string; toString(): string }): string {
   return typeof value === 'string' ? value : value._id ?? value.toString()
@@ -151,75 +379,7 @@ function uniquePosts(posts: Post[]) {
   return [...new Map(posts.map((post) => [post.id, post])).values()]
 }
 
-function readSavedPosts(userId?: string): SavedPostsStore {
-  try {
-    const savedStore = readStored<SavedPostsStore | null>(SAVED_POSTS_KEY, null)
-    if (savedStore && typeof savedStore === 'object' && !Array.isArray(savedStore)) return savedStore
-    if (!userId) return {}
-    const oldPosts = readStored<Array<{ id?: string; saved?: boolean }>>(POSTS_KEY, [])
-    const legacyIds = oldPosts.filter((post) => post.saved && post.id).map((post) => post.id as string)
-    return legacyIds.length ? { [userId]: [...new Set(legacyIds)] } : {}
-  } catch { return {} }
-}
-
-function readNotifications(): NotificationStore {
-  try {
-    const value: unknown = readStored(NOTIFICATIONS_KEY, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as NotificationStore : {}
-  } catch { return {} }
-}
-
-function readConversations(): ConversationStore {
-  try {
-    const value: unknown = readStored(CONVERSATIONS_KEY, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as ConversationStore : {}
-  } catch { return {} }
-}
-
-function readPreferences(): PreferencesStore {
-  try {
-    const value: unknown = readStored(PREFERENCES_KEY, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as PreferencesStore : {}
-  } catch { return {} }
-}
-
-function readStories(): Story[] {
-  try {
-    const value: unknown = readStored(STORIES_KEY, [])
-    if (!Array.isArray(value)) return []
-    const now = Date.now()
-    return value.filter((item): item is Story => Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.userId === 'string' && typeof item.image === 'string' && typeof item.createdAt === 'string' && typeof item.expiresAt === 'string' && Date.parse(item.expiresAt) > now))
-  } catch { return [] }
-}
-
-function readStoryViews(): StoryViewsStore {
-  try {
-    const value: unknown = readStored(STORY_VIEWS_KEY, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as StoryViewsStore : {}
-  } catch { return {} }
-}
-
-function readAccountLists(key: string): BlockStore {
-  try {
-    const value: unknown = readStored(key, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as BlockStore : {}
-  } catch { return {} }
-}
-
-function readReports(): ReportStore {
-  try {
-    const value: unknown = readStored(REPORTS_KEY, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as ReportStore : {}
-  } catch { return {} }
-}
-
-function readFollowRequests(): FollowRequestStore {
-  try {
-    const value: unknown = readStored(FOLLOW_REQUESTS_KEY, {})
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-    return Object.fromEntries(Object.entries(value).map(([targetId, requests]) => [targetId, Array.isArray(requests) ? requests.filter((request): request is FollowRequest => Boolean(request && typeof request === 'object' && typeof request.id === 'string' && typeof request.requesterId === 'string' && typeof request.targetId === 'string' && request.targetId === targetId && typeof request.createdAt === 'string')) : []]))
-  } catch { return {} }
-}
+interface SaveMutationResponse { success: true; saved: boolean; postId: string }
 
 interface SocialContextValue {
   posts: Post[]
@@ -240,14 +400,20 @@ interface SocialContextValue {
   canManagePost: (postId: string) => boolean
   editPost: (postId: string, details: { caption: string; imageUrl: string }) => Promise<string | null>
   deletePost: (postId: string) => Promise<string | null>
-  toggleSavedPost: (postId: string) => void
+  toggleSavedPost: (postId: string) => Promise<string | null>
   isPostSaved: (postId: string) => boolean
   savedPosts: Post[]
+  savedPostsLoading: boolean
+  savedPostsError: string
+  hasMoreSavedPosts: boolean
+  refreshSavedPosts: () => Promise<string | null>
+  loadMoreSavedPosts: () => Promise<string | null>
   toggleLike: (postId: string) => Promise<string | null>
   isPostLiked: (postId: string) => boolean
   addComment: (postId: string, text: string) => Promise<string | null>
   deleteComment: (postId: string, commentId: string) => Promise<string | null>
   profiles: Person[]
+  loadUserProfile: (userId: string) => Promise<string | null>
   followingByUser: FollowGraph
   isFollowing: (profileId: string) => boolean
   toggleFollow: (profileId: string) => Promise<string | null>
@@ -258,52 +424,58 @@ interface SocialContextValue {
   followingCount: (profileId: string) => number
   notifications: SocialNotification[]
   unreadNotificationCount: number
-  markNotificationRead: (notificationId: string) => void
-  markAllNotificationsRead: () => void
+  notificationsLoading: boolean
+  notificationsError: string
+  hasMoreNotifications: boolean
+  refreshNotifications: () => Promise<string | null>
+  loadMoreNotifications: () => Promise<string | null>
+  markNotificationRead: (notificationId: string) => Promise<void>
+  markAllNotificationsRead: () => Promise<void>
   conversations: Conversation[]
+  conversationsLoading: boolean
+  messagesError: string
+  socketConnected: boolean
   unreadMessageCount: number
-  startConversation: (participantId: string) => string | null
-  sendMessage: (conversationId: string, text: string) => void
-  markConversationRead: (conversationId: string) => void
+  startConversation: (participantId: string) => Promise<string | null>
+  loadConversationMessages: (conversationId: string, page?: number) => Promise<string | null>
+  joinConversation: (conversationId: string) => void
+  leaveConversation: (conversationId: string) => void
+  sendMessage: (conversationId: string, text: string) => Promise<string | null>
+  markMessageRead: (messageId: string) => Promise<void>
+  markConversationRead: (conversationId: string) => Promise<void>
   preferences: UserPreferences
-  updatePreferences: (updates: Partial<UserPreferences>) => void
+  updatePreferences: (updates: Partial<UserPreferences>) => Promise<string | null>
   canMessage: (profileId: string) => boolean
   canViewProfilePosts: (profileId: string) => boolean
   stories: Story[]
-  addStory: (image: string) => void
-  deleteStory: (storyId: string) => void
-  markStoryViewed: (storyId: string) => void
+  storiesLoading: boolean
+  storiesError: string
+  refreshStories: () => Promise<string | null>
+  loadUserStories: (userId: string) => Promise<string | null>
+  addStory: (imageUrl: string) => Promise<string | null>
+  deleteStory: (storyId: string) => Promise<string | null>
+  markStoryViewed: (storyId: string) => Promise<void>
   isStoryViewed: (storyId: string) => boolean
   blockedUserIds: string[]
   isBlocked: (profileId: string) => boolean
-  blockUser: (profileId: string) => boolean
-  unblockUser: (profileId: string) => void
-  reportUser: (profileId: string) => boolean
+  blockUser: (profileId: string) => Promise<string | null>
+  unblockUser: (profileId: string) => Promise<string | null>
+  reportUser: (profileId: string, reason?: string, description?: string) => Promise<string | null>
   incomingFollowRequests: IncomingFollowRequest[]
+  refreshFollowRequests: () => Promise<string | null>
   hasPendingFollowRequest: (profileId: string) => boolean
-  cancelFollowRequest: (profileId: string) => void
-  acceptFollowRequest: (requestId: string) => boolean
-  rejectFollowRequest: (requestId: string) => boolean
+  cancelFollowRequest: (profileId: string) => Promise<string | null>
+  acceptFollowRequest: (requestId: string) => Promise<string | null>
+  rejectFollowRequest: (requestId: string) => Promise<string | null>
   isActivityVisible: (profileId: string) => boolean
 }
 
 const SocialContext = createContext<SocialContextValue | null>(null)
 
-function readGraph(): FollowGraph {
-  try {
-    const stored = readStored<FollowGraph | null>(GRAPH_KEY, null)
-    if (stored) return stored
-    // Carry forward follow choices made by the original home feed.
-    const oldFollows = readStored<Record<string, boolean>>('socialy-demo-follows', {})
-    const oldIds = Object.keys(oldFollows).filter((id) => oldFollows[id])
-    if (oldIds.length) return { [localStorage.getItem('socialy-demo-auth-user') ?? localStorage.getItem('socialy-demo-session-user') ?? '']: oldIds }
-    return {}
-  } catch { return {} }
-}
-
 export function SocialProvider({ children }: { children: ReactNode }) {
-  const { user, accounts, changeFollow } = useAuth()
-  const [followingGraphStore, setFollowingGraphStore] = useState<FollowGraph>(readGraph)
+  const { user, accounts, changeFollow, changeBlock, refreshMe } = useAuth()
+  const [profileDetailsById, setProfileDetailsById] = useState<Record<string, RemoteUserProfile>>({})
+  const profileDetailsRequests = useRef(new Map<string, Promise<string | null>>())
   const pendingFollowIds = useRef(new Set<string>())
   const [pendingFollowList, setPendingFollowList] = useState<string[]>([])
   const [posts, setPosts] = useState<Post[]>([])
@@ -321,15 +493,30 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const exploreRequestPending = useRef(false)
   const profileRequests = useRef(new Map<string, Promise<string | null>>())
   const pendingPostActions = useRef(new Set<string>())
-  const [stories, setStories] = useState<Story[]>(readStories)
-  const [storyViewsByUser, setStoryViewsByUser] = useState<StoryViewsStore>(readStoryViews)
-  const [blocksByUser, setBlocksByUser] = useState<BlockStore>(() => readAccountLists(BLOCKS_KEY))
-  const [reportsByUser, setReportsByUser] = useState<ReportStore>(readReports)
-  const [followRequestsByAccount, setFollowRequestsByAccount] = useState<FollowRequestStore>(readFollowRequests)
-  const [savedPostsByUser, setSavedPostsByUser] = useState<SavedPostsStore>(() => readSavedPosts(user?.id))
-  const [notificationStore, setNotificationStore] = useState<NotificationStore>(readNotifications)
-  const [conversationStore, setConversationStore] = useState<ConversationStore>(readConversations)
-  const [preferencesByUser, setPreferencesByUser] = useState<PreferencesStore>(readPreferences)
+  const [stories, setStories] = useState<Story[]>([])
+  const [storiesLoading, setStoriesLoading] = useState(false)
+  const [storiesError, setStoriesError] = useState('')
+  const [incomingFollowRequestsState, setIncomingFollowRequestsState] = useState<IncomingFollowRequest[]>([])
+  const [outgoingRequestIds, setOutgoingRequestIds] = useState<string[]>([])
+  const [savedPostIds, setSavedPostIds] = useState<string[]>([])
+  const [savedPostsLoading, setSavedPostsLoading] = useState(false)
+  const [savedPostsError, setSavedPostsError] = useState('')
+  const [savedPostsPage, setSavedPostsPage] = useState(1)
+  const [hasMoreSavedPosts, setHasMoreSavedPosts] = useState(false)
+  const savedRequestPending = useRef(false)
+  const [notifications, setNotifications] = useState<SocialNotification[]>([])
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
+  const [notificationsLoading, setNotificationsLoading] = useState(false)
+  const [notificationsError, setNotificationsError] = useState('')
+  const [notificationsPage, setNotificationsPage] = useState(1)
+  const [hasMoreNotifications, setHasMoreNotifications] = useState(false)
+  const notificationsRequestPending = useRef(false)
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [conversationsLoading, setConversationsLoading] = useState(false)
+  const [messagesError, setMessagesError] = useState('')
+  const [socketConnected, setSocketConnected] = useState(false)
+  const socketRef = useRef<Socket | null>(null)
+  const activeConversationIdRef = useRef<string | null>(null)
   const [lastActiveByUser, setLastActiveByUser] = useState<Record<string, number>>(() => readStored(LAST_ACTIVE_KEY, {}))
   const activityAccountId = user?.id
   useEffect(() => {
@@ -350,11 +537,6 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       .finally(() => { if (active) setPostsLoading(false) })
     return () => { active = false }
   }, [activityAccountId])
-  useEffect(() => { writeStored(STORIES_KEY, stories) }, [stories])
-  useEffect(() => { writeStored(STORY_VIEWS_KEY, storyViewsByUser) }, [storyViewsByUser])
-  useEffect(() => { writeStored(BLOCKS_KEY, blocksByUser) }, [blocksByUser])
-  useEffect(() => { writeStored(REPORTS_KEY, reportsByUser) }, [reportsByUser])
-  useEffect(() => { writeStored(FOLLOW_REQUESTS_KEY, followRequestsByAccount) }, [followRequestsByAccount])
   useEffect(() => {
     const expireStories = () => setStories((current) => {
       const active = current.filter((story) => Date.parse(story.expiresAt) > Date.now())
@@ -363,10 +545,278 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(expireStories, 60_000)
     return () => window.clearInterval(timer)
   }, [])
-  useEffect(() => { writeStored(SAVED_POSTS_KEY, savedPostsByUser) }, [savedPostsByUser])
-  useEffect(() => { writeStored(NOTIFICATIONS_KEY, notificationStore) }, [notificationStore])
-  useEffect(() => { writeStored(CONVERSATIONS_KEY, conversationStore) }, [conversationStore])
-  useEffect(() => { writeStored(PREFERENCES_KEY, preferencesByUser) }, [preferencesByUser])
+
+  const refreshFollowRequests = useCallback(async (): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return null
+    try {
+      const response = await apiRequest<FollowRequestsResponse>('users/follow-requests', { token })
+      setIncomingFollowRequestsState(
+        response.requests.map(mapApiFollowRequest).filter((item): item is IncomingFollowRequest => Boolean(item)),
+      )
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to load follow requests right now.'
+    }
+  }, [activityAccountId])
+
+  const refreshStories = useCallback(async (): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return null
+    setStoriesLoading(true)
+    setStoriesError('')
+    try {
+      const response = await apiRequest<StoriesResponse>('stories', { token })
+      const now = Date.now()
+      setStories(response.stories.map(apiStoryToStory).filter((story) => Date.parse(story.expiresAt) > now))
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load stories right now.'
+      setStoriesError(message)
+      return message
+    } finally {
+      setStoriesLoading(false)
+    }
+  }, [activityAccountId])
+
+  const fetchNotificationsPage = useCallback(async (page: number, replace: boolean): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return null
+    if (notificationsRequestPending.current) return null
+    notificationsRequestPending.current = true
+    setNotificationsLoading(true)
+    setNotificationsError('')
+    try {
+      const response = await apiRequest<NotificationsResponse>(`notifications?page=${page}&limit=20`, { token })
+      const mapped = response.notifications.map(apiNotificationToNotification)
+      setNotifications((current) => {
+        if (replace) return mapped
+        const combined = [...current, ...mapped]
+        return [...new Map(combined.map((item) => [item.id, item])).values()]
+      })
+      setUnreadNotificationCount(response.unreadCount)
+      setNotificationsPage(response.pagination.page)
+      setHasMoreNotifications(response.pagination.page < response.pagination.totalPages)
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load notifications right now.'
+      setNotificationsError(message)
+      return message
+    } finally {
+      notificationsRequestPending.current = false
+      setNotificationsLoading(false)
+    }
+  }, [activityAccountId])
+
+  const refreshNotifications = useCallback(() => fetchNotificationsPage(1, true), [fetchNotificationsPage])
+  const loadMoreNotifications = useCallback(() => (
+    hasMoreNotifications ? fetchNotificationsPage(notificationsPage + 1, false) : Promise.resolve(null)
+  ), [fetchNotificationsPage, hasMoreNotifications, notificationsPage])
+
+  useEffect(() => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return
+    let active = true
+
+    void apiRequest<StoriesResponse>('stories', { token })
+      .then((response) => {
+        if (!active) return
+        const now = Date.now()
+        setStories(response.stories.map(apiStoryToStory).filter((story) => Date.parse(story.expiresAt) > now))
+        setStoriesError('')
+      })
+      .catch((error: unknown) => {
+        if (active) setStoriesError(error instanceof Error ? error.message : 'Unable to load stories right now.')
+      })
+
+    void apiRequest<NotificationsResponse>('notifications?page=1&limit=20', { token })
+      .then((response) => {
+        if (!active) return
+        setNotifications(response.notifications.map(apiNotificationToNotification))
+        setUnreadNotificationCount(response.unreadCount)
+        setNotificationsPage(response.pagination.page)
+        setHasMoreNotifications(response.pagination.page < response.pagination.totalPages)
+        setNotificationsError('')
+      })
+      .catch((error: unknown) => {
+        if (active) setNotificationsError(error instanceof Error ? error.message : 'Unable to load notifications right now.')
+      })
+
+    void apiRequest<UnreadCountResponse>('notifications/unread-count', { token })
+      .then((response) => {
+        if (active) setUnreadNotificationCount(response.unreadCount)
+      })
+      .catch(() => { /* Unread count is also synced by notifications fetch. */ })
+
+    void apiRequest<ConversationsResponse>('conversations', { token })
+      .then((response) => {
+        if (!active) return
+        setConversations(
+          response.conversations
+            .map((item) => apiConversationToConversation(item, activityAccountId))
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        )
+        setMessagesError('')
+      })
+      .catch((error: unknown) => {
+        if (active) setMessagesError(error instanceof Error ? error.message : 'Unable to load conversations right now.')
+      })
+      .finally(() => {
+        if (active) setConversationsLoading(false)
+      })
+
+    void apiRequest<PostsResponse>('posts/saved?page=1&limit=20', { token })
+      .then((response) => {
+        if (!active) return
+        const mapped = response.posts.map(apiPostToPost)
+        setPosts((current) => mergePosts(current, mapped))
+        setSavedPostIds([...new Set(mapped.map((post) => post.id))])
+        setSavedPostsPage(response.pagination.page)
+        setHasMoreSavedPosts(response.pagination.page < response.pagination.totalPages)
+        setSavedPostsError('')
+      })
+      .catch((error: unknown) => {
+        if (active) setSavedPostsError(error instanceof Error ? error.message : 'Unable to load saved posts right now.')
+      })
+
+    void apiRequest<FollowRequestsResponse>('users/follow-requests', { token })
+      .then((response) => {
+        if (!active) return
+        setIncomingFollowRequestsState(
+          response.requests.map(mapApiFollowRequest).filter((item): item is IncomingFollowRequest => Boolean(item)),
+        )
+      })
+      .catch(() => { /* Follow requests are refreshed when opening Notifications. */ })
+
+    return () => { active = false }
+  }, [activityAccountId])
+
+  useEffect(() => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token || !socketBaseUrl) {
+      socketRef.current?.disconnect()
+      socketRef.current = null
+      return
+    }
+
+    const socket = io(socketBaseUrl, {
+      auth: { token },
+      autoConnect: true,
+      reconnection: true,
+    })
+    socketRef.current = socket
+
+    socket.on('connect', () => {
+      setSocketConnected(true)
+      const activeId = activeConversationIdRef.current
+      if (activeId) {
+        socket.emit('conversation:join', { conversationId: activeId })
+      }
+    })
+
+    socket.on('disconnect', () => {
+      setSocketConnected(false)
+    })
+
+    socket.on('message:new', (payload: { conversationId?: string; message?: ApiMessage }) => {
+      if (!payload?.conversationId || !payload?.message) return
+      const incoming = apiMessageToMessage(payload.message)
+      let foundConversation = false
+      setConversations((current) => {
+        const next = current.map((item) => {
+          if (item.id !== payload.conversationId) return item
+          foundConversation = true
+          const alreadyExists = item.messages.some((entry) => entry.id === incoming.id)
+          const isIncomingForOther = incoming.senderId !== activityAccountId
+          const isActiveOpen = activeConversationIdRef.current === item.id
+          return {
+            ...item,
+            messages: mergeMessages(item.messages, [incoming]),
+            lastMessage: incoming,
+            updatedAt: incoming.createdAt,
+            unreadCount: !alreadyExists && isIncomingForOther && !isActiveOpen
+              ? item.unreadCount + 1
+              : item.unreadCount,
+          }
+        })
+        return next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      })
+
+      if (!foundConversation) {
+        void apiRequest<ConversationsResponse>('conversations', { token })
+          .then((response) => {
+            setConversations((current) => {
+              const byExisting = new Map(current.map((item) => [item.id, item]))
+              return response.conversations
+                .map((item) => {
+                  const mapped = apiConversationToConversation(item, activityAccountId)
+                  const existing = byExisting.get(mapped.id)
+                  return existing
+                    ? { ...mapped, messages: existing.messages, messagesLoaded: existing.messagesLoaded, hasMoreMessages: existing.hasMoreMessages, messagesPage: existing.messagesPage }
+                    : mapped
+                })
+                .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            })
+          })
+          .catch(() => { /* Best effort refresh for new conversation. */ })
+      }
+    })
+
+    socket.on('conversation:updated', (payload: { conversationId?: string; lastMessage?: ApiMessage }) => {
+      if (!payload?.conversationId || !payload?.lastMessage) return
+      const lastMessage = apiMessageToMessage(payload.lastMessage)
+      setConversations((current) => current
+        .map((item) => item.id === payload.conversationId ? { ...item, lastMessage, updatedAt: lastMessage.createdAt } : item)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)))
+    })
+
+    socket.on('message:read', (payload: { conversationId?: string; messageId?: string; readerId?: string }) => {
+      if (!payload?.conversationId || !payload?.messageId || !payload?.readerId) return
+      const readerId = payload.readerId
+      setConversations((current) => current.map((item) => {
+        if (item.id !== payload.conversationId) return item
+        const last = item.lastMessage
+        return {
+          ...item,
+          messages: item.messages.map((message) => (
+            message.id === payload.messageId
+              ? { ...message, isRead: true, readBy: [...new Set([...message.readBy, readerId])] }
+              : message
+          )),
+          lastMessage: last && last.id === payload.messageId
+            ? { ...last, isRead: true, readBy: [...new Set([...last.readBy, readerId])] }
+            : last,
+        }
+      }))
+    })
+
+    socket.on('conversation:read', (payload: { conversationId?: string; readerId?: string }) => {
+      if (!payload?.conversationId || !payload?.readerId) return
+      const readerId = payload.readerId
+      setConversations((current) => current.map((item) => {
+        if (item.id !== payload.conversationId) return item
+        return {
+          ...item,
+          messages: item.messages.map((message) => (
+            message.receiverId === readerId || message.senderId === activityAccountId
+              ? { ...message, isRead: true, readBy: [...new Set([...message.readBy, readerId])] }
+              : message
+          )),
+          lastMessage: item.lastMessage && (item.lastMessage.receiverId === readerId || item.lastMessage.senderId === activityAccountId)
+            ? { ...item.lastMessage, isRead: true, readBy: [...new Set([...item.lastMessage.readBy, readerId])] }
+            : item.lastMessage,
+        }
+      }))
+    })
+
+    return () => {
+      socket.disconnect()
+      if (socketRef.current === socket) {
+        socketRef.current = null
+      }
+      setSocketConnected(false)
+    }
+  }, [activityAccountId])
   useEffect(() => {
     if (!activityAccountId) return
     const refresh = () => setLastActiveByUser((current) => {
@@ -378,25 +828,59 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(refresh, 60_000)
     return () => window.clearInterval(timer)
   }, [activityAccountId])
-  const profiles = useMemo(() => accounts.map(accountToPerson), [accounts])
+  const profiles = useMemo(() => {
+    const merged = new Map<string, Person>()
+    for (const account of accounts) {
+      const person = accountToPerson(account)
+      merged.set(person.id, person)
+    }
+    for (const detail of Object.values(profileDetailsById)) {
+      if (!merged.has(detail.id)) {
+        merged.set(detail.id, {
+          id: detail.id,
+          username: detail.username,
+          name: detail.fullName,
+          avatar: detail.profilePicture,
+          bio: detail.bio,
+          isPrivate: detail.isPrivate,
+        })
+      }
+    }
+    return [...merged.values()]
+  }, [accounts, profileDetailsById])
   const byId = useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles])
-  const accountId = user?.id
-  const followingByUser = user ? { ...followingGraphStore, [user.id]: user.following } : followingGraphStore
-  const blockedUserIds = useMemo(() => accountId ? blocksByUser[accountId] ?? [] : [], [blocksByUser, accountId])
+  const followingByUser = useMemo(() => {
+    const map: FollowGraph = {}
+    if (user) map[user.id] = user.following
+    for (const detail of Object.values(profileDetailsById)) {
+      if (detail.following) map[detail.id] = detail.following.map((person) => person.id)
+    }
+    return map
+  }, [profileDetailsById, user])
+  const blockedUserIds = useMemo(() => user?.blockedUsers ?? [], [user?.blockedUsers])
   const isBlocked = (profileId: string) => Boolean(user && blockedUserIds.includes(profileId))
   const blockedUsernames = useMemo(() => new Set(profiles.filter((profile) => blockedUserIds.includes(profile.id)).map((profile) => profile.username.toLowerCase())), [profiles, blockedUserIds])
-  const preferences = user ? { ...DEFAULT_PREFERENCES, ...preferencesByUser[user.id], privateAccount: user.isPrivate } : DEFAULT_PREFERENCES
+  const preferences: UserPreferences = user
+    ? {
+      privateAccount: user.isPrivate,
+      whoCanMessage: user.whoCanMessage,
+      activityVisibility: user.activityVisibility,
+      notifyLikes: user.notifyLikes,
+      notifyComments: user.notifyComments,
+      notifyFollows: user.notifyFollows,
+      theme: user.theme,
+    }
+    : DEFAULT_PREFERENCES
   const isPrivateAccount = (profileId: string) => {
     if (user && profileId === user.id) return user.isPrivate
-    return byId.get(profileId)?.isPrivate ?? Boolean(preferencesByUser[profileId]?.privateAccount)
+    return profileDetailsById[profileId]?.isPrivate ?? byId.get(profileId)?.isPrivate ?? false
   }
   useEffect(() => { document.documentElement.dataset.theme = preferences.theme }, [preferences.theme])
   const isFollowing = (profileId: string) => Boolean(user && followingByUser[user.id]?.includes(profileId))
   const isActivityVisible = (profileId: string) => {
     if (!user || profileId === user.id || !byId.has(profileId)) return false
-    const visibility = (preferencesByUser[profileId] ?? DEFAULT_PREFERENCES).activityVisibility
-    if (visibility === 'nobody' || Date.now() - (lastActiveByUser[profileId] ?? 0) > 5 * 60_000) return false
-    return visibility === 'everyone' || (followingByUser[user.id] ?? []).includes(profileId)
+    if (Date.now() - (lastActiveByUser[profileId] ?? 0) > 5 * 60_000) return false
+    return (followingByUser[user.id] ?? []).includes(profileId)
   }
   const loadMorePosts = async (): Promise<string | null> => {
     if (!user || !hasMorePosts || feedRequestPending.current) return null
@@ -478,6 +962,45 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const loadMoreExplorePosts = useCallback(() => (
     hasMoreExplorePosts ? fetchExplorePage(explorePage + 1, false) : Promise.resolve(null)
   ), [explorePage, fetchExplorePage, hasMoreExplorePosts])
+  const loadUserProfile = useCallback((userId: string): Promise<string | null> => {
+    if (!mongoIdPattern.test(userId)) return Promise.resolve(null)
+    const existing = profileDetailsRequests.current.get(userId)
+    if (existing) return existing
+    const request = (async (): Promise<string | null> => {
+      const token = getStoredAuthToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+      try {
+        const response = await apiRequest<UserProfileResponse>(`users/${encodeURIComponent(userId)}`, { token })
+        const detail: RemoteUserProfile = {
+          id: response.user.id,
+          username: response.user.username,
+          fullName: response.user.fullName,
+          bio: response.user.bio,
+          profilePicture: response.user.profilePicture,
+          isPrivate: response.user.isPrivate,
+          followerCount: response.user.followerCount,
+          followingCount: response.user.followingCount,
+          isFollowing: response.user.isFollowing,
+          hasPendingFollowRequest: response.user.hasPendingFollowRequest === true,
+          canViewPosts: response.user.canViewPosts,
+          followers: response.user.followers?.map(apiConnectionToPerson),
+          following: response.user.following?.map(apiConnectionToPerson),
+        }
+        setProfileDetailsById((current) => ({ ...current, [userId]: detail }))
+        setOutgoingRequestIds((current) => (
+          detail.hasPendingFollowRequest
+            ? [...new Set([...current, userId])]
+            : current.filter((id) => id !== userId)
+        ))
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : 'Unable to load this profile right now.'
+      }
+    })()
+    profileDetailsRequests.current.set(userId, request)
+    void request.finally(() => { profileDetailsRequests.current.delete(userId) })
+    return request
+  }, [])
   const updatePosts = (updater: (current: Post[]) => Post[]) => setPosts((current) => uniquePosts(updater(current)))
   const addPost = async (details: { caption: string; imageUrl: string }): Promise<string | null> => {
     if (!user) return 'You need to be logged in to create a post.'
@@ -540,8 +1063,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       setPosts((current) => current.filter((post) => post.id !== postId))
       setExplorePostIds((current) => current.filter((id) => id !== postId))
       setUserPostCounts((current) => ({ ...current, [user.id]: Math.max(0, (current[user.id] ?? 1) - 1) }))
-      setSavedPostsByUser((saved) => Object.fromEntries(Object.entries(saved).map(([accountId, ids]) => [accountId, ids.filter((id) => id !== postId)])))
-      setNotificationStore((store) => Object.fromEntries(Object.entries(store).map(([accountId, items]) => [accountId, items.filter((notification) => notification.postId !== postId)])))
+      setSavedPostIds((current) => current.filter((id) => id !== postId))
+      setNotifications((current) => current.filter((notification) => notification.postId !== postId))
       return null
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to delete this post right now.'
@@ -549,37 +1072,160 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       pendingPostActions.current.delete(actionKey)
     }
   }
-  const isPostSaved = (postId: string) => Boolean(user && savedPostsByUser[user.id]?.includes(postId))
-  const toggleSavedPost = (postId: string) => {
-    if (!user || !posts.some((post) => post.id === postId)) return
-    setSavedPostsByUser((saved) => {
-      const current = saved[user.id] ?? []
-      const next = current.includes(postId) ? current.filter((id) => id !== postId) : [...current, postId]
-      return { ...saved, [user.id]: [...new Set(next)] }
-    })
+  const fetchSavedPostsPage = useCallback(async (page: number, replace: boolean): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return null
+    if (savedRequestPending.current) return null
+    savedRequestPending.current = true
+    setSavedPostsLoading(true)
+    setSavedPostsError('')
+    try {
+      const response = await apiRequest<PostsResponse>(`posts/saved?page=${page}&limit=20`, { token })
+      const mapped = response.posts.map(apiPostToPost)
+      setPosts((current) => mergePosts(current, mapped))
+      setSavedPostIds((current) => {
+        const incoming = mapped.map((post) => post.id)
+        return replace ? [...new Set(incoming)] : [...new Set([...current, ...incoming])]
+      })
+      setSavedPostsPage(response.pagination.page)
+      setHasMoreSavedPosts(response.pagination.page < response.pagination.totalPages)
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load saved posts right now.'
+      setSavedPostsError(message)
+      return message
+    } finally {
+      savedRequestPending.current = false
+      setSavedPostsLoading(false)
+    }
+  }, [activityAccountId])
+
+  const refreshSavedPosts = useCallback(() => fetchSavedPostsPage(1, true), [fetchSavedPostsPage])
+  const loadMoreSavedPosts = useCallback(() => (
+    hasMoreSavedPosts ? fetchSavedPostsPage(savedPostsPage + 1, false) : Promise.resolve(null)
+  ), [fetchSavedPostsPage, hasMoreSavedPosts, savedPostsPage])
+
+  const isPostSaved = (postId: string) => Boolean(user && savedPostIds.includes(postId))
+  const toggleSavedPost = async (postId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to save posts.'
+    if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `save:${postId}`
+    if (pendingPostActions.current.has(actionKey)) return null
+    const alreadySaved = savedPostIds.includes(postId)
+    pendingPostActions.current.add(actionKey)
+    try {
+      const response = await apiRequest<SaveMutationResponse>(`posts/${encodeURIComponent(postId)}/save`, {
+        method: alreadySaved ? 'DELETE' : 'POST',
+        token,
+      })
+      setSavedPostIds((current) => (
+        response.saved
+          ? [...new Set([postId, ...current])]
+          : current.filter((id) => id !== postId)
+      ))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to update saved post right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
   const isPostLiked = (postId: string) => Boolean(user && posts.find((post) => post.id === postId)?.likedBy?.includes(user.id))
-  const addStory = (image: string) => {
-    if (!user || !image.startsWith('data:image/')) return
-    const now = Date.now()
-    const createdAt = new Date(now).toISOString()
-    const story: Story = { id: crypto.randomUUID(), userId: user.id, image, createdAt, expiresAt: new Date(now + 24 * 60 * 60 * 1000).toISOString() }
-    setStories((current) => [story, ...current])
+  const loadUserStories = useCallback(async (userId: string): Promise<string | null> => {
+    if (!mongoIdPattern.test(userId)) return null
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      const response = await apiRequest<StoriesResponse>(`stories/user/${encodeURIComponent(userId)}`, { token })
+      const now = Date.now()
+      const mapped = response.stories.map(apiStoryToStory).filter((story) => Date.parse(story.expiresAt) > now)
+      setStories((current) => {
+        const merged = [...current.filter((story) => story.userId !== userId), ...mapped]
+        return [...new Map(merged.map((story) => [story.id, story])).values()]
+      })
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to load stories for this user right now.'
+    }
+  }, [])
+
+  const addStory = async (imageUrl: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to create a story.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    if (pendingPostActions.current.has('create-story')) return 'Your story is still being uploaded.'
+    pendingPostActions.current.add('create-story')
+    try {
+      const response = await apiRequest<StoryMutationResponse>('stories', {
+        method: 'POST',
+        token,
+        body: { imageUrl: imageUrl.trim() },
+      })
+      const created = apiStoryToStory(response.story)
+      setStories((current) => [created, ...current.filter((story) => story.id !== created.id)])
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to create story right now.'
+    } finally {
+      pendingPostActions.current.delete('create-story')
+    }
   }
-  const deleteStory = (storyId: string) => {
-    if (!user) return
-    setStories((current) => current.filter((story) => story.id !== storyId || story.userId !== user.id))
-    setStoryViewsByUser((current) => Object.fromEntries(Object.entries(current).map(([accountId, ids]) => [accountId, ids.filter((id) => id !== storyId)])))
+
+  const deleteStory = async (storyId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to delete a story.'
+    if (!mongoIdPattern.test(storyId)) return 'This story is not available on the backend.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `delete-story:${storyId}`
+    if (pendingPostActions.current.has(actionKey)) return null
+    pendingPostActions.current.add(actionKey)
+    try {
+      await apiRequest<{ success: true }>(`stories/${encodeURIComponent(storyId)}`, { method: 'DELETE', token })
+      setStories((current) => current.filter((story) => story.id !== storyId))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to delete story right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
-  const markStoryViewed = (storyId: string) => {
-    if (!user) return
-    setStoryViewsByUser((current) => {
-      const viewed = current[user.id] ?? []
-      return viewed.includes(storyId) ? current : { ...current, [user.id]: [...viewed, storyId] }
-    })
+
+  const markStoryViewed = async (storyId: string): Promise<void> => {
+    if (!user || !mongoIdPattern.test(storyId)) return
+    const token = getStoredAuthToken()
+    if (!token) return
+    const actionKey = `view-story:${storyId}`
+    if (pendingPostActions.current.has(actionKey)) return
+    const existing = stories.find((story) => story.id === storyId)
+    if (existing?.viewedByMe) return
+
+    pendingPostActions.current.add(actionKey)
+    setStories((current) => current.map((story) => (
+      story.id === storyId && !story.viewedByMe
+        ? { ...story, viewedByMe: true, viewerCount: story.viewerCount + 1 }
+        : story
+    )))
+    try {
+      const response = await apiRequest<StoryViewResponse>(`stories/${encodeURIComponent(storyId)}/view`, {
+        method: 'POST',
+        token,
+      })
+      setStories((current) => current.map((story) => (
+        story.id === storyId
+          ? { ...story, viewedByMe: response.viewed, viewerCount: response.viewerCount }
+          : story
+      )))
+    } catch {
+      // If story expired (404), prune it on next refresh or let expiry timer handle it.
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
-  const isStoryViewed = (storyId: string) => Boolean(user && storyViewsByUser[user.id]?.includes(storyId))
-  const visibleStories = stories.filter((story) => !blockedUserIds.includes(story.userId) && (!isPrivateAccount(story.userId) || story.userId === user?.id || Boolean(user && followingByUser[user.id]?.includes(story.userId))))
+
+  const isStoryViewed = (storyId: string) => Boolean(stories.find((story) => story.id === storyId)?.viewedByMe)
+  const visibleStories = stories.filter((story) => !blockedUserIds.includes(story.userId))
   const displayPosts = useMemo(() => posts.filter((post) => !blockedUserIds.includes(post.user.id)).map((post) => ({
     ...post,
     user: byId.get(post.user.id) ?? post.user,
@@ -593,77 +1239,138 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     const postById = new Map(displayPosts.map((post) => [post.id, post]))
     return explorePostIds.map((id) => postById.get(id)).filter((post): post is Post => Boolean(post))
   }, [displayPosts, explorePostIds])
-  const savedPosts = user ? displayPosts.filter((post) => savedPostsByUser[user.id]?.includes(post.id)) : []
-  const blockUser = (profileId: string) => {
-    if (!user || profileId === user.id || !byId.has(profileId)) return false
-    setBlocksByUser((current) => ({ ...current, [user.id]: [...new Set([...(current[user.id] ?? []), profileId])] }))
-    const removedRequests = Object.values(followRequestsByAccount).flat().filter((request) => (request.requesterId === user.id && request.targetId === profileId) || (request.requesterId === profileId && request.targetId === user.id))
-    const removedRequestEvents = new Set(removedRequests.map((request) => `follow_request:${request.targetId}:${request.requesterId}`))
-    if (removedRequests.length) {
-      setFollowRequestsByAccount((store) => Object.fromEntries(Object.entries(store).map(([targetId, requests]) => [targetId, requests.filter((request) => !removedRequests.some((removed) => removed.id === request.id))])))
-      setNotificationStore((store) => Object.fromEntries(Object.entries(store).map(([recipientId, notifications]) => [recipientId, notifications.filter((notification) => !removedRequestEvents.has(notification.eventKey))])))
+  const savedPosts = useMemo(() => {
+    if (!user) return []
+    const byPostId = new Map(displayPosts.map((post) => [post.id, post]))
+    return savedPostIds.map((id) => byPostId.get(id)).filter((post): post is Post => Boolean(post))
+  }, [displayPosts, savedPostIds, user])
+  const blockUser = async (profileId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to block users.'
+    if (profileId === user.id) return 'You cannot block yourself.'
+    if (!mongoIdPattern.test(profileId)) return 'This profile cannot be blocked through the backend.'
+    const error = await changeBlock(profileId, true)
+    if (error) return error
+    setProfileDetailsById((current) => {
+      const next = { ...current }
+      delete next[profileId]
+      return next
+    })
+    void refreshStories()
+    return null
+  }
+  const unblockUser = async (profileId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to unblock users.'
+    if (profileId === user.id) return 'You cannot unblock yourself.'
+    if (!mongoIdPattern.test(profileId)) return 'This profile cannot be unblocked through the backend.'
+    const error = await changeBlock(profileId, false)
+    if (error) return error
+    void loadUserProfile(profileId)
+    void refreshStories()
+    return null
+  }
+  const reportUser = async (profileId: string, reason = 'Inappropriate behavior', description = ''): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to report users.'
+    if (profileId === user.id) return 'You cannot report yourself.'
+    if (!mongoIdPattern.test(profileId)) return 'This user cannot be reported through the backend.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      await apiRequest<{ success: true; message: string }>(`users/${encodeURIComponent(profileId)}/report`, {
+        method: 'POST',
+        token,
+        body: { reason, description },
+      })
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to submit report right now.'
     }
-    const nextGraph = Object.fromEntries(Object.entries(followingByUser).map(([accountId, ids]) => [accountId, ids.filter((id) => !(accountId === user.id && id === profileId) && !(accountId === profileId && id === user.id))]))
-    writeStored(GRAPH_KEY, nextGraph)
-    setFollowingGraphStore(nextGraph)
-    return true
   }
-  const unblockUser = (profileId: string) => {
-    if (!user || profileId === user.id) return
-    setBlocksByUser((current) => ({ ...current, [user.id]: (current[user.id] ?? []).filter((id) => id !== profileId) }))
+  const hasPendingFollowRequest = (profileId: string) => Boolean(
+    user && (outgoingRequestIds.includes(profileId) || profileDetailsById[profileId]?.hasPendingFollowRequest),
+  )
+
+  const sendFollowRequest = async (profileId: string): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      await apiRequest<FollowRequestMutationResponse>(`users/${encodeURIComponent(profileId)}/follow-request`, {
+        method: 'POST',
+        token,
+      })
+      setOutgoingRequestIds((current) => [...new Set([...current, profileId])])
+      setProfileDetailsById((current) => current[profileId]
+        ? { ...current, [profileId]: { ...current[profileId], hasPendingFollowRequest: true } }
+        : current)
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to send follow request right now.'
+    }
   }
-  const reportUser = (profileId: string) => {
-    if (!user || profileId === user.id || !byId.has(profileId)) return false
-    if ((reportsByUser[user.id] ?? []).some((report) => report.targetId === profileId)) return false
-    setReportsByUser((current) => {
-      const existing = current[user.id] ?? []
-      return existing.some((report) => report.targetId === profileId) ? current : { ...current, [user.id]: [...existing, { targetId: profileId, createdAt: new Date().toISOString() }] }
-    })
-    return true
+
+  const cancelFollowRequest = async (profileId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to cancel follow requests.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      await apiRequest<FollowRequestMutationResponse>(`users/${encodeURIComponent(profileId)}/follow-request`, {
+        method: 'DELETE',
+        token,
+      })
+      setOutgoingRequestIds((current) => current.filter((id) => id !== profileId))
+      setProfileDetailsById((current) => current[profileId]
+        ? { ...current, [profileId]: { ...current[profileId], hasPendingFollowRequest: false } }
+        : current)
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to cancel follow request right now.'
+    }
   }
-  const addNotification = (recipientId: string, actor: Person, type: SocialNotification['type'], eventKey: string, postId?: string, commentText?: string) => {
-    if (!user || recipientId === user.id) return
-    const receiverPreferences = preferencesByUser[recipientId] ?? DEFAULT_PREFERENCES
-    if (type === 'like' && !receiverPreferences.notifyLikes || type === 'comment' && !receiverPreferences.notifyComments || ['follow', 'follow_request', 'follow_request_accepted'].includes(type) && !receiverPreferences.notifyFollows) return
-    const existing = notificationStore[recipientId] ?? []
-    if (existing.some((notification) => notification.eventKey === eventKey)) return
-    const notification: SocialNotification = { id: crypto.randomUUID(), eventKey, recipientId, actorId: actor.id, actorUsername: actor.username, actorAvatar: actor.avatar, type, postId, commentText, createdAt: new Date().toISOString(), read: false }
-    setNotificationStore((store) => {
-      const current = store[recipientId] ?? []
-      return current.some((item) => item.eventKey === eventKey) ? store : { ...store, [recipientId]: [notification, ...current] }
-    })
+
+  const acceptFollowRequest = async (requestId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to accept follow requests.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      await apiRequest<{ success: true }>(`users/follow-requests/${encodeURIComponent(requestId)}/accept`, {
+        method: 'PATCH',
+        token,
+      })
+      const accepted = incomingFollowRequestsState.find((item) => item.id === requestId)
+      setIncomingFollowRequestsState((current) => current.filter((item) => item.id !== requestId))
+      if (accepted) {
+        setNotifications((current) => current.filter(
+          (notification) => notification.eventKey !== `follow_request:${user.id}:${accepted.requesterId}`,
+        ))
+      }
+      await refreshMe()
+      void refreshNotifications()
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to accept follow request right now.'
+    }
   }
-  const hasPendingFollowRequest = (profileId: string) => Boolean(user && (followRequestsByAccount[profileId] ?? []).some((request) => request.requesterId === user.id))
-  const removeFollowRequestNotification = (request: FollowRequest) => {
-    const eventKey = `follow_request:${request.targetId}:${request.requesterId}`
-    setNotificationStore((store) => ({ ...store, [request.targetId]: (store[request.targetId] ?? []).filter((notification) => notification.eventKey !== eventKey) }))
-  }
-  const cancelFollowRequest = (profileId: string) => {
-    if (!user) return
-    const request = (followRequestsByAccount[profileId] ?? []).find((item) => item.requesterId === user.id)
-    if (!request) return
-    setFollowRequestsByAccount((store) => ({ ...store, [profileId]: (store[profileId] ?? []).filter((item) => item.id !== request.id) }))
-    removeFollowRequestNotification(request)
-  }
-  const acceptFollowRequest = (requestId: string) => {
-    if (!user) return false
-    const request = (followRequestsByAccount[user.id] ?? []).find((item) => item.id === requestId)
-    if (!request || isBlocked(request.requesterId) || (blocksByUser[request.requesterId] ?? []).includes(user.id)) return false
-    setFollowRequestsByAccount((store) => ({ ...store, [user.id]: (store[user.id] ?? []).filter((item) => item.id !== request.id) }))
-    removeFollowRequestNotification(request)
-    const nextGraph = { ...followingByUser, [request.requesterId]: [...new Set([...(followingByUser[request.requesterId] ?? []), user.id])] }
-    writeStored(GRAPH_KEY, nextGraph)
-    setFollowingGraphStore(nextGraph)
-    addNotification(request.requesterId, accountToPerson(user), 'follow_request_accepted', `follow_request_accepted:${request.id}`)
-    return true
-  }
-  const rejectFollowRequest = (requestId: string) => {
-    if (!user) return false
-    const request = (followRequestsByAccount[user.id] ?? []).find((item) => item.id === requestId)
-    if (!request) return false
-    setFollowRequestsByAccount((store) => ({ ...store, [user.id]: (store[user.id] ?? []).filter((item) => item.id !== request.id) }))
-    removeFollowRequestNotification(request)
-    return true
+
+  const rejectFollowRequest = async (requestId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to reject follow requests.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      await apiRequest<{ success: true }>(`users/follow-requests/${encodeURIComponent(requestId)}/reject`, {
+        method: 'PATCH',
+        token,
+      })
+      const rejected = incomingFollowRequestsState.find((item) => item.id === requestId)
+      setIncomingFollowRequestsState((current) => current.filter((item) => item.id !== requestId))
+      if (rejected) {
+        setNotifications((current) => current.filter(
+          (notification) => notification.eventKey !== `follow_request:${user.id}:${rejected.requesterId}`,
+        ))
+      }
+      void refreshNotifications()
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to reject follow request right now.'
+    }
   }
   const toggleLike = async (postId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to like posts.'
@@ -735,111 +1442,270 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       pendingPostActions.current.delete(actionKey)
     }
   }
-  const notifications = user ? (notificationStore[user.id] ?? []).filter((notification) => !blockedUserIds.includes(notification.actorId) && (!notification.postId || posts.some((post) => post.id === notification.postId))) : []
-  const incomingFollowRequests: IncomingFollowRequest[] = user ? (followRequestsByAccount[user.id] ?? [])
-    .filter((request) => !blockedUserIds.includes(request.requesterId))
-    .flatMap((request) => {
-      const requester = byId.get(request.requesterId)
-      return requester ? [{ ...request, requester }] : []
-    }) : []
-  const updatePreferences = (updates: Partial<UserPreferences>) => {
-    if (!user) return
-    setPreferencesByUser((store) => ({ ...store, [user.id]: { ...DEFAULT_PREFERENCES, ...store[user.id], ...updates } }))
+  const visibleNotifications = useMemo(
+    () => notifications.filter((notification) => !blockedUserIds.includes(notification.actorId)),
+    [notifications, blockedUserIds],
+  )
+  const incomingFollowRequests = useMemo(
+    () => incomingFollowRequestsState.filter((request) => !blockedUserIds.includes(request.requesterId)),
+    [blockedUserIds, incomingFollowRequestsState],
+  )
+  const updatePreferences = async (updates: Partial<UserPreferences>): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to update preferences.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      await apiRequest<{ success: true }>('users/me/preferences', {
+        method: 'PATCH',
+        token,
+        body: updates,
+      })
+      await refreshMe()
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to update preferences right now.'
+    }
   }
-  const canMessage = (profileId: string) => {
+  const canMessage = useCallback((profileId: string) => {
     if (!user || profileId === user.id) return false
-    if (isBlocked(profileId) || (blocksByUser[profileId] ?? []).includes(user.id)) return false
-    const setting = preferencesByUser[profileId] ?? DEFAULT_PREFERENCES
-    if (setting.whoCanMessage === 'nobody') return false
-    return setting.whoCanMessage === 'everyone' || (followingByUser[profileId] ?? []).includes(user.id)
-  }
+    if (blockedUserIds.includes(profileId)) return false
+    return true
+  }, [blockedUserIds, user])
   const canViewProfilePosts = (profileId: string) => {
     if (!user || profileId === user.id || profileId === 'you') return true
     if (isBlocked(profileId)) return false
+    const detail = profileDetailsById[profileId]
+    if (detail) return detail.canViewPosts
     if (!isPrivateAccount(profileId)) return true
-    return (followingByUser[user.id] ?? []).includes(profileId)
+    return user.following.includes(profileId)
   }
-  const markNotificationRead = (notificationId: string) => {
-    if (!user) return
-    setNotificationStore((store) => ({ ...store, [user.id]: (store[user.id] ?? []).map((notification) => notification.id === notificationId ? { ...notification, read: true } : notification) }))
+  const markNotificationRead = async (notificationId: string): Promise<void> => {
+    if (!user || !mongoIdPattern.test(notificationId)) return
+    const target = notifications.find((item) => item.id === notificationId)
+    if (!target || target.read) return
+    const token = getStoredAuthToken()
+    if (!token) return
+    const actionKey = `read-notif:${notificationId}`
+    if (pendingPostActions.current.has(actionKey)) return
+    pendingPostActions.current.add(actionKey)
+    setNotifications((current) => current.map((item) => item.id === notificationId ? { ...item, read: true } : item))
+    setUnreadNotificationCount((count) => Math.max(0, count - 1))
+    try {
+      await apiRequest<NotificationReadResponse>(`notifications/${encodeURIComponent(notificationId)}/read`, {
+        method: 'PATCH',
+        token,
+      })
+    } catch {
+      void refreshNotifications()
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
-  const markAllNotificationsRead = () => {
-    if (!user) return
-    setNotificationStore((store) => ({ ...store, [user.id]: (store[user.id] ?? []).map((notification) => ({ ...notification, read: true })) }))
+  const markAllNotificationsRead = async (): Promise<void> => {
+    if (!user || unreadNotificationCount === 0) return
+    const token = getStoredAuthToken()
+    if (!token) return
+    if (pendingPostActions.current.has('read-all-notifs')) return
+    pendingPostActions.current.add('read-all-notifs')
+    setNotifications((current) => current.map((item) => ({ ...item, read: true })))
+    setUnreadNotificationCount(0)
+    try {
+      await apiRequest<MarkAllReadResponse>('notifications/read-all', { method: 'PATCH', token })
+    } catch {
+      void refreshNotifications()
+    } finally {
+      pendingPostActions.current.delete('read-all-notifs')
+    }
   }
-  const conversations = user ? [...(conversationStore[user.id] ?? [])].filter((conversation) => !blockedUserIds.includes(conversation.participantId)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : []
-  const unreadMessageCount = conversations.reduce((total, conversation) => total + conversation.messages.filter((message) => message.senderId !== user?.id && !message.readBy.includes(user?.id ?? '')).length, 0)
-  const conversationIdFor = (firstId: string, secondId: string) => [firstId, secondId].sort().map(encodeURIComponent).join('__')
-  const startConversation = (participantId: string) => {
-    if (!user || !canMessage(participantId)) return null
-    const id = conversationIdFor(user.id, participantId)
-    const participant = byId.get(participantId)
-    if (!participant) return null
-    setConversationStore((store) => {
-      const next = { ...store }
-      const currentItems = next[user.id] ?? []
-      if (!currentItems.some((conversation) => conversation.id === id)) next[user.id] = [...currentItems, { id, participantId, messages: [], updatedAt: new Date(0).toISOString() }]
-      const participantItems = next[participantId] ?? []
-      if (!participantItems.some((conversation) => conversation.id === id)) next[participantId] = [...participantItems, { id, participantId: user.id, messages: [], updatedAt: new Date(0).toISOString() }]
-      return next
+  const visibleConversations = useMemo(
+    () => conversations.filter((conversation) => !blockedUserIds.includes(conversation.participantId)),
+    [conversations, blockedUserIds],
+  )
+  const unreadMessageCount = visibleConversations.reduce((total, conversation) => total + conversation.unreadCount, 0)
+
+  const startConversation = useCallback(async (participantId: string): Promise<string | null> => {
+    if (!user || !canMessage(participantId) || !mongoIdPattern.test(participantId)) return null
+    const token = getStoredAuthToken()
+    if (!token) {
+      setMessagesError('Your session has expired. Please log in again.')
+      return null
+    }
+    setMessagesError('')
+    try {
+      const response = await apiRequest<ConversationMutationResponse>('conversations', {
+        method: 'POST',
+        token,
+        body: { participantId },
+      })
+      const mapped = apiConversationToConversation(response.conversation, user.id)
+      setConversations((current) => {
+        const existing = current.find((item) => item.id === mapped.id)
+        if (existing) return current
+        return [mapped, ...current].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      })
+      return mapped.id
+    } catch (error) {
+      setMessagesError(error instanceof Error ? error.message : 'Unable to start conversation right now.')
+      return null
+    }
+  }, [canMessage, user])
+
+  const loadConversationMessages = useCallback(async (conversationId: string, page = 1): Promise<string | null> => {
+    if (!user || !mongoIdPattern.test(conversationId)) return null
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `load-messages:${conversationId}:${page}`
+    if (pendingPostActions.current.has(actionKey)) return null
+    pendingPostActions.current.add(actionKey)
+    try {
+      const response = await apiRequest<MessagesResponse>(`conversations/${encodeURIComponent(conversationId)}/messages?page=${page}&limit=30`, { token })
+      const mapped = response.messages.map(apiMessageToMessage)
+      setConversations((current) => current.map((item) => {
+        if (item.id !== conversationId) return item
+        return {
+          ...item,
+          messages: page === 1 && !item.messagesLoaded ? mergeMessages([], mapped) : mergeMessages(item.messages, mapped),
+          messagesLoaded: true,
+          messagesPage: response.pagination.page,
+          hasMoreMessages: response.pagination.page < response.pagination.totalPages,
+        }
+      }))
+      setMessagesError('')
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load messages right now.'
+      setMessagesError(message)
+      return message
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
+  }, [user])
+
+  const joinConversation = useCallback((conversationId: string) => {
+    activeConversationIdRef.current = conversationId
+    if (socketRef.current?.connected && mongoIdPattern.test(conversationId)) {
+      socketRef.current.emit('conversation:join', { conversationId })
+    }
+  }, [])
+
+  const leaveConversation = useCallback((conversationId: string) => {
+    if (activeConversationIdRef.current === conversationId) {
+      activeConversationIdRef.current = null
+    }
+    if (socketRef.current?.connected && mongoIdPattern.test(conversationId)) {
+      socketRef.current.emit('conversation:leave', { conversationId })
+    }
+  }, [])
+
+  const sendMessage = useCallback(async (conversationId: string, text: string): Promise<string | null> => {
+    if (!user || !text.trim()) return null
+    const conversation = visibleConversations.find((item) => item.id === conversationId)
+    if (!conversation || !canMessage(conversation.participantId)) {
+      return 'You cannot send messages to this user.'
+    }
+    const socket = socketRef.current
+    if (!socket || !socket.connected) {
+      return 'Real-time connection is unavailable. Reconnecting…'
+    }
+
+    const clientMessageId = crypto.randomUUID()
+    return new Promise<string | null>((resolve) => {
+      socket.emit(
+        'message:send',
+        { conversationId, text: text.trim(), clientMessageId },
+        (ack?: { success?: boolean; message?: ApiMessage | string }) => {
+          if (!ack?.success || !ack.message || typeof ack.message === 'string') {
+            resolve(typeof ack?.message === 'string' ? ack.message : 'Unable to send message right now.')
+            return
+          }
+          const created = apiMessageToMessage(ack.message)
+          setConversations((current) => current
+            .map((item) => (
+              item.id === conversationId
+                ? { ...item, messages: mergeMessages(item.messages, [created]), lastMessage: created, updatedAt: created.createdAt }
+                : item
+            ))
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)))
+          resolve(null)
+        },
+      )
     })
-    return id
-  }
-  const sendMessage = (conversationId: string, text: string) => {
-    if (!user || !text.trim()) return
-    const conversation = conversations.find((item) => item.id === conversationId)
-    if (!conversation || !canMessage(conversation.participantId)) return
-    const createdAt = new Date().toISOString()
-    const message: DirectMessage = { id: crypto.randomUUID(), senderId: user.id, text: text.trim(), createdAt, readBy: [user.id] }
-    setConversationStore((store) => {
-      const next = { ...store }
-      for (const accountId of [user.id, conversation.participantId]) {
-        const items = next[accountId] ?? []
-        const existing = items.find((item) => item.id === conversationId)
-        const updatedConversation: Conversation = existing
-          ? { ...existing, messages: [...existing.messages, message], updatedAt: createdAt }
-          : { id: conversationId, participantId: accountId === user.id ? conversation.participantId : user.id, messages: [message], updatedAt: createdAt }
-        next[accountId] = [updatedConversation, ...items.filter((item) => item.id !== conversationId)]
+  }, [canMessage, user, visibleConversations])
+
+  const markMessageRead = useCallback(async (messageId: string): Promise<void> => {
+    if (!user || !mongoIdPattern.test(messageId)) return
+    const token = getStoredAuthToken()
+    if (!token) return
+    const socket = socketRef.current
+    if (socket?.connected) {
+      socket.emit('message:read', { messageId })
+      return
+    }
+    try {
+      await apiRequest<MessageReadResponse>(`messages/${encodeURIComponent(messageId)}/read`, { method: 'PATCH', token })
+    } catch {
+      /* Best effort. */
+    }
+  }, [user])
+
+  const markConversationRead = useCallback(async (conversationId: string): Promise<void> => {
+    if (!user || !mongoIdPattern.test(conversationId)) return
+    const target = conversations.find((item) => item.id === conversationId)
+    if (!target) return
+    const unreadIncoming = target.messages.filter((message) => message.senderId !== user.id && !message.isRead)
+    if (target.unreadCount === 0 && unreadIncoming.length === 0) return
+
+    setConversations((current) => current.map((item) => {
+      if (item.id !== conversationId) return item
+      return {
+        ...item,
+        unreadCount: 0,
+        messages: item.messages.map((message) => (
+          message.senderId !== user.id && !message.isRead
+            ? { ...message, isRead: true, readBy: [...new Set([...message.readBy, user.id])] }
+            : message
+        )),
       }
-      return next
-    })
-  }
-  const markConversationRead = (conversationId: string) => {
-    if (!user) return
-    setConversationStore((store) => {
-      const next = { ...store }
-      for (const [accountId, items] of Object.entries(store)) {
-        const index = items.findIndex((item) => item.id === conversationId)
-        if (index < 0) continue
-        const updated = { ...items[index], messages: items[index].messages.map((message) => message.readBy.includes(user.id) ? message : { ...message, readBy: [...message.readBy, user.id] }) }
-        next[accountId] = [...items.slice(0, index), updated, ...items.slice(index + 1)]
-      }
-      return next
-    })
-  }
+    }))
+
+    const socket = socketRef.current
+    if (socket?.connected) {
+      socket.emit('conversation:read', { conversationId })
+      return
+    }
+
+    const token = getStoredAuthToken()
+    if (!token) return
+    await Promise.all(
+      unreadIncoming.map((message) => apiRequest<MessageReadResponse>(`messages/${encodeURIComponent(message.id)}/read`, { method: 'PATCH', token }).catch(() => null)),
+    )
+  }, [conversations, user])
   const isFollowActionPending = (profileId: string) => pendingFollowList.includes(profileId)
   const toggleFollow = async (profileId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to follow users.'
     if (profileId === user.id) return 'You cannot follow yourself.'
-    if (isBlocked(profileId) || (blocksByUser[profileId] ?? []).includes(user.id)) return 'This follow action is unavailable while either account is blocked.'
+    if (isBlocked(profileId)) return 'This follow action is unavailable while this account is blocked.'
     if (!mongoIdPattern.test(profileId)) return 'This profile is a local demo account and cannot be followed through the backend.'
     if (pendingFollowIds.current.has(profileId)) return null
 
     const isFollowingNow = user.following.includes(profileId)
+    const isPendingNow = hasPendingFollowRequest(profileId)
     pendingFollowIds.current.add(profileId)
     setPendingFollowList((current) => [...new Set([...current, profileId])])
     try {
+      if (isPendingNow) {
+        return await cancelFollowRequest(profileId)
+      }
+      if (!isFollowingNow && isPrivateAccount(profileId)) {
+        return await sendFollowRequest(profileId)
+      }
       const error = await changeFollow(profileId, !isFollowingNow)
+      if (error && !isFollowingNow && error.includes('private')) {
+        return await sendFollowRequest(profileId)
+      }
       if (error) return error
-      setFollowingGraphStore((current) => {
-        const ownFollowing = current[user.id] ?? user.following
-        const nextOwnFollowing = isFollowingNow
-          ? ownFollowing.filter((id) => id !== profileId)
-          : [...new Set([...ownFollowing, profileId])]
-        const next = { ...current, [user.id]: nextOwnFollowing }
-        writeStored(GRAPH_KEY, next)
-        return next
-      })
+      void loadUserProfile(profileId)
+      void refreshStories()
       return null
     } finally {
       pendingFollowIds.current.delete(profileId)
@@ -847,18 +1713,23 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
   }
   const followersOf = (profileId: string) => {
-    const followerIds = profileId === user?.id
-      ? user.followers
-      : Object.entries(followingByUser).filter(([, following]) => following.includes(profileId)).map(([followerId]) => followerId)
-    return [...new Set(followerIds)]
-    .filter((followerId) => !blockedUserIds.includes(followerId))
-    .map((followerId) => byId.get(followerId))
-    .filter((profile): profile is Person => Boolean(profile))
+    if (profileId === user?.id) {
+      return [...new Set(user.followers)]
+        .filter((followerId) => !blockedUserIds.includes(followerId))
+        .map((followerId) => byId.get(followerId))
+        .filter((profile): profile is Person => Boolean(profile))
+    }
+    return (profileDetailsById[profileId]?.followers ?? []).filter((person) => !blockedUserIds.includes(person.id))
   }
-  const followingFor = (profileId: string) => (profileId === user?.id ? user.following : followingByUser[profileId] ?? [])
-    .filter((followingId) => !blockedUserIds.includes(followingId))
-    .map((followingId) => byId.get(followingId))
-    .filter((profile): profile is Person => Boolean(profile))
+  const followingFor = (profileId: string) => {
+    if (profileId === user?.id) {
+      return [...new Set(user.following)]
+        .filter((followingId) => !blockedUserIds.includes(followingId))
+        .map((followingId) => byId.get(followingId))
+        .filter((profile): profile is Person => Boolean(profile))
+    }
+    return (profileDetailsById[profileId]?.following ?? []).filter((person) => !blockedUserIds.includes(person.id))
+  }
   const value: SocialContextValue = {
     posts: displayPosts,
     postsLoading,
@@ -881,11 +1752,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     toggleSavedPost,
     isPostSaved,
     savedPosts,
+    savedPostsLoading,
+    savedPostsError,
+    hasMoreSavedPosts,
+    refreshSavedPosts,
+    loadMoreSavedPosts,
     toggleLike,
     isPostLiked,
     addComment,
     deleteComment,
     profiles,
+    loadUserProfile,
     followingByUser,
     isFollowing,
     toggleFollow,
@@ -894,24 +1771,40 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     followingFor,
     followerCount: (profileId) => user && profileId === user.id
       ? user.followers.length
-      : Object.entries(followingByUser).filter(([followerId, following]) => following.includes(profileId) && !blockedUserIds.includes(followerId)).length,
+      : profileDetailsById[profileId]?.followerCount ?? 0,
     followingCount: (profileId) => user && profileId === user.id
       ? user.following.length
-      : (followingByUser[profileId] ?? []).filter((id) => !blockedUserIds.includes(id)).length,
-    notifications,
-    unreadNotificationCount: notifications.filter((notification) => !notification.read).length,
+      : profileDetailsById[profileId]?.followingCount ?? 0,
+    notifications: visibleNotifications,
+    unreadNotificationCount,
+    notificationsLoading,
+    notificationsError,
+    hasMoreNotifications,
+    refreshNotifications,
+    loadMoreNotifications,
     markNotificationRead,
     markAllNotificationsRead,
-    conversations,
+    conversations: visibleConversations,
+    conversationsLoading,
+    messagesError,
+    socketConnected,
     unreadMessageCount,
     startConversation,
+    loadConversationMessages,
+    joinConversation,
+    leaveConversation,
     sendMessage,
+    markMessageRead,
     markConversationRead,
     preferences,
     updatePreferences,
     canMessage,
     canViewProfilePosts,
     stories: visibleStories,
+    storiesLoading,
+    storiesError,
+    refreshStories,
+    loadUserStories,
     addStory,
     deleteStory,
     markStoryViewed,
@@ -922,6 +1815,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     unblockUser,
     reportUser,
     incomingFollowRequests,
+    refreshFollowRequests,
     hasPendingFollowRequest,
     cancelFollowRequest,
     acceptFollowRequest,

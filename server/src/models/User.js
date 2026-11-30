@@ -59,6 +59,37 @@ const userSchema = new Schema({
     type: Boolean,
     default: false,
   },
+  whoCanMessage: {
+    type: String,
+    enum: ['everyone', 'following', 'nobody'],
+    default: 'everyone',
+  },
+  activityVisibility: {
+    type: String,
+    enum: ['everyone', 'following', 'nobody'],
+    default: 'everyone',
+  },
+  notifyLikes: {
+    type: Boolean,
+    default: true,
+  },
+  notifyComments: {
+    type: Boolean,
+    default: true,
+  },
+  notifyFollows: {
+    type: Boolean,
+    default: true,
+  },
+  theme: {
+    type: String,
+    enum: ['light', 'dark'],
+    default: 'light',
+  },
+  blockedUsers: {
+    type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    default: [],
+  },
 }, {
   timestamps: true,
 })

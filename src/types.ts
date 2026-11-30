@@ -36,7 +36,10 @@ export interface Post {
 export interface Story {
   id: string
   userId: string
+  user?: Person
   image: string
+  viewerCount: number
+  viewedByMe: boolean
   createdAt: string
   expiresAt: string
 }
