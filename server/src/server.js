@@ -1,0 +1,67 @@
+import cors from 'cors'
+import dotenv from 'dotenv'
+import express from 'express'
+import { connectDB } from './config/db.js'
+import authRoutes from './routes/authRoutes.js'
+import postRoutes from './routes/postRoutes.js'
+import userRoutes from './routes/userRoutes.js'
+
+dotenv.config()
+
+const app = express()
+const port = Number(process.env.PORT) || 5000
+const host = '0.0.0.0'
+
+const configuredClientOrigins = (process.env.CLIENT_URL ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean)
+const allowedOrigins = new Set([
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  ...configuredClientOrigins,
+])
+
+app.use(cors({
+  origin(origin, callback) {
+    // Requests without an Origin header (for example curl and health checks) are allowed.
+    const isLocalDevelopmentOrigin = origin
+      ? /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+      : false
+
+    if (!origin || allowedOrigins.has(origin) || isLocalDevelopmentOrigin) {
+      callback(null, true)
+      return
+    }
+
+    callback(new Error(`Origin ${origin} is not allowed by CORS`))
+  },
+}))
+app.use(express.json())
+app.use('/api/auth', authRoutes)
+app.use('/api/posts', postRoutes)
+app.use('/api/users', userRoutes)
+
+app.get('/api/health', (_request, response) => {
+  response.json({
+    success: true,
+    message: 'Socialy API is running',
+    timestamp: new Date().toISOString(),
+  })
+})
+
+async function startServer() {
+  try {
+    await connectDB()
+    app.listen(port, host, () => {
+      console.log(`Socialy API listening on ${host}:${port}`)
+    })
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Server startup failed.')
+    process.exit(1)
+  }
+}
+
+void startServer()
