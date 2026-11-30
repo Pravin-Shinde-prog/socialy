@@ -82,6 +82,7 @@ async function listPosts(response, filter, pagination) {
         .skip((page - 1) * limit)
         .limit(limit)
         .populate('user', ownerProjection)
+        .populate('comments.user', ownerProjection)
         .exec(),
       Post.countDocuments(filter),
     ])
@@ -253,5 +254,68 @@ export async function deleteComment(request, response) {
     return response.status(200).json({ success: true, message: 'Comment deleted.' })
   } catch {
     return response.status(500).json({ success: false, message: 'Unable to delete comment right now.' })
+  }
+}
+
+export async function updatePost(request, response) {
+  const id = validateObjectId(request.params.postId, 'Post ID')
+  if (id.error) return response.status(400).json(id.error)
+
+  const body = request.body
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return response.status(400).json({ success: false, message: 'A post update object is required.' })
+  }
+
+  const fields = Object.keys(body)
+  if (fields.length === 0 || fields.some((field) => !['caption', 'imageUrl'].includes(field))) {
+    return response.status(400).json({ success: false, message: 'Only caption and imageUrl may be updated.' })
+  }
+
+  if ('imageUrl' in body && !validImageUrl(body.imageUrl)) {
+    return response.status(400).json({ success: false, message: 'A valid HTTP or HTTPS imageUrl is required.' })
+  }
+
+  if ('caption' in body && (typeof body.caption !== 'string' || body.caption.trim().length > MAX_CAPTION_LENGTH)) {
+    return response.status(400).json({ success: false, message: `Caption must be text no longer than ${MAX_CAPTION_LENGTH} characters.` })
+  }
+
+  try {
+    const post = await Post.findById(id.value)
+    if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
+    if (!post.user.equals(request.user._id)) {
+      return response.status(403).json({ success: false, message: 'You can edit only your own posts.' })
+    }
+
+    if ('caption' in body) post.caption = body.caption.trim()
+    if ('imageUrl' in body) post.imageUrl = body.imageUrl.trim()
+
+    await post.save()
+    await post.populate([
+      { path: 'user', select: ownerProjection },
+      { path: 'comments.user', select: ownerProjection },
+    ])
+
+    return response.status(200).json({ success: true, post })
+  } catch (error) {
+    if (error?.name === 'ValidationError') return validationError(response)
+    return response.status(500).json({ success: false, message: 'Unable to update this post right now.' })
+  }
+}
+
+export async function deletePost(request, response) {
+  const id = validateObjectId(request.params.postId, 'Post ID')
+  if (id.error) return response.status(400).json(id.error)
+
+  try {
+    const post = await Post.findById(id.value)
+    if (!post) return response.status(404).json({ success: false, message: 'Post not found.' })
+    if (!post.user.equals(request.user._id)) {
+      return response.status(403).json({ success: false, message: 'You can delete only your own posts.' })
+    }
+
+    await post.deleteOne()
+    return response.status(200).json({ success: true, message: 'Post deleted.' })
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to delete this post right now.' })
   }
 }

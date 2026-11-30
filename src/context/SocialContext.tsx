@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { initialPosts, people } from '../data'
-import { useAuth } from './AuthContext'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { getStoredAuthToken, useAuth } from './AuthContext'
+import { apiRequest } from '../api/client'
 import { accountToPerson } from '../profileUtils'
 import { readStored, writeStored } from '../storage'
 import type { Person, Post, Story } from '../types'
@@ -10,7 +10,6 @@ const POSTS_KEY = 'socialy-demo-posts'
 const NOTIFICATIONS_KEY = 'socialy-demo-notifications'
 const CONVERSATIONS_KEY = 'socialy-demo-conversations'
 const SAVED_POSTS_KEY = 'socialy-demo-saved-posts'
-const LIKES_KEY = 'socialy-demo-post-likes'
 const STORIES_KEY = 'socialy-demo-stories'
 const STORY_VIEWS_KEY = 'socialy-demo-story-views'
 const BLOCKS_KEY = 'socialy-demo-blocked-users'
@@ -18,11 +17,6 @@ const REPORTS_KEY = 'socialy-demo-user-reports'
 const FOLLOW_REQUESTS_KEY = 'socialy-demo-follow-requests'
 const LAST_ACTIVE_KEY = 'socialy-demo-last-active'
 type FollowGraph = Record<string, string[]>
-type LikesByPost = Record<string, string[]>
-interface LikeStore {
-  byPost: LikesByPost
-  legacyCounts: Record<string, number>
-}
 export interface DirectMessage {
   id: string
   senderId: string
@@ -76,60 +70,85 @@ export interface FollowRequest {
 export interface IncomingFollowRequest extends FollowRequest { requester: Person }
 type FollowRequestStore = Record<string, FollowRequest[]>
 const DEFAULT_PREFERENCES: UserPreferences = { privateAccount: false, whoCanMessage: 'everyone', activityVisibility: 'everyone', notifyLikes: true, notifyComments: true, notifyFollows: true, theme: 'light' }
+const mongoIdPattern = /^[a-f\d]{24}$/i
+
+interface ApiPostUser {
+  _id: string
+  username: string
+  profilePicture?: string
+  fullName?: string
+}
+
+interface ApiComment {
+  _id: string
+  user: string | ApiPostUser
+  text: string
+  createdAt: string
+}
+
+interface ApiPost {
+  _id: string
+  user: string | ApiPostUser
+  caption: string
+  imageUrl: string
+  likes: string[]
+  comments: ApiComment[]
+  createdAt: string
+}
+
+interface PostsResponse {
+  success: true
+  posts: ApiPost[]
+  pagination: { page: number; limit: number; total: number; totalPages: number }
+}
+
+interface PostMutationResponse { success: true; post: ApiPost }
+interface LikeMutationResponse { success: true; likeCount: number; liked: boolean }
+interface CommentMutationResponse { success: true; comment: ApiComment }
+
+function idString(value: string | { _id?: string; toString(): string }): string {
+  return typeof value === 'string' ? value : value._id ?? value.toString()
+}
+
+function apiCommentToComment(comment: ApiComment) {
+  const author = typeof comment.user === 'string' ? null : comment.user
+  return {
+    id: comment._id,
+    authorId: idString(comment.user),
+    authorAvatar: author?.profilePicture,
+    username: author?.username ?? 'Socialy user',
+    text: comment.text,
+    createdAt: comment.createdAt,
+  }
+}
+
+function apiPostToPost(value: ApiPost): Post {
+  const owner = typeof value.user === 'string' ? { _id: value.user, username: 'unknown' } : value.user
+  const likedBy = [...new Set((value.likes ?? []).map((id) => idString(id)))]
+  const created = Date.parse(value.createdAt)
+  const age = Math.max(0, Date.now() - (Number.isFinite(created) ? created : Date.now()))
+  const time = age < 60_000 ? 'JUST NOW' : age < 3_600_000 ? `${Math.floor(age / 60_000)} MINUTES AGO` : age < 86_400_000 ? `${Math.floor(age / 3_600_000)} HOURS AGO` : `${Math.floor(age / 86_400_000)} DAYS AGO`
+  return {
+    id: value._id,
+    user: { id: idString(owner._id), username: owner.username, name: owner.fullName ?? owner.username, avatar: owner.profilePicture ?? '' },
+    image: value.imageUrl,
+    caption: value.caption ?? '',
+    likes: likedBy.length,
+    likedBy,
+    commentCount: (value.comments ?? []).length,
+    comments: (value.comments ?? []).map(apiCommentToComment),
+    time,
+    createdAt: value.createdAt,
+  }
+}
+
+function mergePosts(current: Post[], incoming: Post[]): Post[] {
+  return [...new Map([...current, ...incoming].map((post) => [post.id, post])).values()]
+    .sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? ''))
+}
 
 function uniquePosts(posts: Post[]) {
   return [...new Map(posts.map((post) => [post.id, post])).values()]
-}
-
-function readPosts(): Post[] {
-  try {
-    const parsed = readStored<Array<Post & { saved?: boolean; liked?: boolean }>>(POSTS_KEY, [])
-    const byUsername = new Map<string, Person[]>()
-    // Built-in demo identities are reserved and cannot be registered by an account.
-    // User account usernames may have been reused after deletion, so they are not
-    // sufficient evidence for assigning legacy ownership or comment authorship.
-    for (const person of people) byUsername.set(person.username.toLowerCase(), [person])
-    return uniquePosts([...initialPosts, ...parsed].map((post) => {
-      const normalized = { ...post } as Post & { saved?: boolean; liked?: boolean }
-      delete normalized.saved
-      delete normalized.liked
-      // Migrate only identities that resolve uniquely. `you` is not an identity
-      // and must never be attributed to whichever account happens to be signed in.
-      if (normalized.user?.id === 'you') {
-        normalized.user = { ...normalized.user, id: 'legacy-unattributed' }
-      }
-      normalized.comments = (normalized.comments ?? []).map((comment) => {
-        if (comment.authorId) return comment
-        const matches = byUsername.get(comment.username?.toLowerCase() ?? '') ?? []
-        return matches.length === 1 ? { ...comment, authorId: matches[0].id } : comment
-      })
-      return normalized
-    }))
-  } catch { return initialPosts }
-}
-
-function readLikeStore(userId?: string): LikeStore {
-  try {
-    const stored = readStored<Partial<LikeStore> | null>(LIKES_KEY, null)
-    if (stored && typeof stored === 'object' && stored.byPost && stored.legacyCounts) {
-      const byPost = Object.fromEntries(Object.entries(stored.byPost).map(([postId, ids]) => [postId, Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === 'string'))] : []]))
-      const legacyCounts = Object.fromEntries(Object.entries(stored.legacyCounts).map(([postId, count]) => [postId, Number.isFinite(count) && typeof count === 'number' ? Math.max(0, Math.floor(count)) : 0]))
-      return { byPost, legacyCounts }
-    }
-    // One-time migration: retain the old aggregate count, and associate its old
-    // `liked` flag with the signed-in account when that identity is available.
-    const legacyPosts = uniquePosts([...initialPosts, ...(JSON.parse(localStorage.getItem(POSTS_KEY) ?? '[]') as Array<Post & { liked?: boolean }>)] as Post[])
-    const byPost: LikesByPost = {}
-    const legacyCounts: Record<string, number> = {}
-    for (const post of legacyPosts as Array<Post & { liked?: boolean }>) {
-      const hadLegacyLike = Boolean(post.liked && userId)
-      if (hadLegacyLike && userId) byPost[post.id] = [userId]
-      legacyCounts[post.id] = Math.max(0, post.likes - (hadLegacyLike ? 1 : 0))
-    }
-    return { byPost, legacyCounts }
-  } catch {
-    return { byPost: {}, legacyCounts: Object.fromEntries(initialPosts.map((post) => [post.id, post.likes])) }
-  }
 }
 
 function readSavedPosts(userId?: string): SavedPostsStore {
@@ -204,21 +223,35 @@ function readFollowRequests(): FollowRequestStore {
 
 interface SocialContextValue {
   posts: Post[]
-  addPost: (post: Post) => void
+  postsLoading: boolean
+  postsError: string
+  hasMorePosts: boolean
+  loadMorePosts: () => Promise<string | null>
+  loadUserPosts: (userId: string) => Promise<string | null>
+  explorePosts: Post[]
+  exploreLoading: boolean
+  exploreError: string
+  hasMoreExplorePosts: boolean
+  loadExplorePosts: () => Promise<string | null>
+  loadMoreExplorePosts: () => Promise<string | null>
+  userPostCounts: Record<string, number>
+  addPost: (details: { caption: string; imageUrl: string }) => Promise<string | null>
   updatePosts: (updater: (posts: Post[]) => Post[]) => void
   canManagePost: (postId: string) => boolean
-  editPost: (postId: string, details: { caption: string; image: string }) => boolean
-  deletePost: (postId: string) => boolean
+  editPost: (postId: string, details: { caption: string; imageUrl: string }) => Promise<string | null>
+  deletePost: (postId: string) => Promise<string | null>
   toggleSavedPost: (postId: string) => void
   isPostSaved: (postId: string) => boolean
   savedPosts: Post[]
-  toggleLike: (postId: string) => void
+  toggleLike: (postId: string) => Promise<string | null>
   isPostLiked: (postId: string) => boolean
-  addComment: (postId: string, text: string) => void
+  addComment: (postId: string, text: string) => Promise<string | null>
+  deleteComment: (postId: string, commentId: string) => Promise<string | null>
   profiles: Person[]
   followingByUser: FollowGraph
   isFollowing: (profileId: string) => boolean
-  toggleFollow: (profileId: string) => void
+  toggleFollow: (profileId: string) => Promise<string | null>
+  isFollowActionPending: (profileId: string) => boolean
   followersOf: (profileId: string) => Person[]
   followingFor: (profileId: string) => Person[]
   followerCount: (profileId: string) => number
@@ -269,10 +302,25 @@ function readGraph(): FollowGraph {
 }
 
 export function SocialProvider({ children }: { children: ReactNode }) {
-  const { user, accounts } = useAuth()
-  const [followingByUser, setFollowingByUser] = useState<FollowGraph>(readGraph)
-  const [posts, setPosts] = useState<Post[]>(readPosts)
-  const [likeStore, setLikeStore] = useState<LikeStore>(() => readLikeStore(user?.id))
+  const { user, accounts, changeFollow } = useAuth()
+  const [followingGraphStore, setFollowingGraphStore] = useState<FollowGraph>(readGraph)
+  const pendingFollowIds = useRef(new Set<string>())
+  const [pendingFollowList, setPendingFollowList] = useState<string[]>([])
+  const [posts, setPosts] = useState<Post[]>([])
+  const [postsLoading, setPostsLoading] = useState(true)
+  const [postsError, setPostsError] = useState('')
+  const [feedPage, setFeedPage] = useState(1)
+  const [hasMorePosts, setHasMorePosts] = useState(false)
+  const [explorePostIds, setExplorePostIds] = useState<string[]>([])
+  const [exploreLoading, setExploreLoading] = useState(false)
+  const [exploreError, setExploreError] = useState('')
+  const [explorePage, setExplorePage] = useState(1)
+  const [hasMoreExplorePosts, setHasMoreExplorePosts] = useState(false)
+  const [userPostCounts, setUserPostCounts] = useState<Record<string, number>>({})
+  const feedRequestPending = useRef(false)
+  const exploreRequestPending = useRef(false)
+  const profileRequests = useRef(new Map<string, Promise<string | null>>())
+  const pendingPostActions = useRef(new Set<string>())
   const [stories, setStories] = useState<Story[]>(readStories)
   const [storyViewsByUser, setStoryViewsByUser] = useState<StoryViewsStore>(readStoryViews)
   const [blocksByUser, setBlocksByUser] = useState<BlockStore>(() => readAccountLists(BLOCKS_KEY))
@@ -284,8 +332,24 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const [preferencesByUser, setPreferencesByUser] = useState<PreferencesStore>(readPreferences)
   const [lastActiveByUser, setLastActiveByUser] = useState<Record<string, number>>(() => readStored(LAST_ACTIVE_KEY, {}))
   const activityAccountId = user?.id
-  useEffect(() => { writeStored(POSTS_KEY, uniquePosts(posts)) }, [posts])
-  useEffect(() => { writeStored(LIKES_KEY, likeStore) }, [likeStore])
+  useEffect(() => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return
+    let active = true
+    void apiRequest<PostsResponse>('posts?page=1&limit=10', { token })
+      .then((response) => {
+        if (!active) return
+        setPosts((current) => mergePosts(current, response.posts.map(apiPostToPost)))
+        setFeedPage(1)
+        setHasMorePosts(response.pagination.page < response.pagination.totalPages)
+        setPostsError('')
+      })
+      .catch((error: unknown) => {
+        if (active) setPostsError(error instanceof Error ? error.message : 'Unable to load posts right now.')
+      })
+      .finally(() => { if (active) setPostsLoading(false) })
+    return () => { active = false }
+  }, [activityAccountId])
   useEffect(() => { writeStored(STORIES_KEY, stories) }, [stories])
   useEffect(() => { writeStored(STORY_VIEWS_KEY, storyViewsByUser) }, [storyViewsByUser])
   useEffect(() => { writeStored(BLOCKS_KEY, blocksByUser) }, [blocksByUser])
@@ -314,13 +378,18 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(refresh, 60_000)
     return () => window.clearInterval(timer)
   }, [activityAccountId])
-  const profiles = useMemo(() => [...accounts.map(accountToPerson), ...people], [accounts])
+  const profiles = useMemo(() => accounts.map(accountToPerson), [accounts])
   const byId = useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles])
   const accountId = user?.id
+  const followingByUser = user ? { ...followingGraphStore, [user.id]: user.following } : followingGraphStore
   const blockedUserIds = useMemo(() => accountId ? blocksByUser[accountId] ?? [] : [], [blocksByUser, accountId])
   const isBlocked = (profileId: string) => Boolean(user && blockedUserIds.includes(profileId))
   const blockedUsernames = useMemo(() => new Set(profiles.filter((profile) => blockedUserIds.includes(profile.id)).map((profile) => profile.username.toLowerCase())), [profiles, blockedUserIds])
-  const preferences = user ? { ...DEFAULT_PREFERENCES, ...preferencesByUser[user.id] } : DEFAULT_PREFERENCES
+  const preferences = user ? { ...DEFAULT_PREFERENCES, ...preferencesByUser[user.id], privateAccount: user.isPrivate } : DEFAULT_PREFERENCES
+  const isPrivateAccount = (profileId: string) => {
+    if (user && profileId === user.id) return user.isPrivate
+    return byId.get(profileId)?.isPrivate ?? Boolean(preferencesByUser[profileId]?.privateAccount)
+  }
   useEffect(() => { document.documentElement.dataset.theme = preferences.theme }, [preferences.theme])
   const isFollowing = (profileId: string) => Boolean(user && followingByUser[user.id]?.includes(profileId))
   const isActivityVisible = (profileId: string) => {
@@ -329,27 +398,156 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     if (visibility === 'nobody' || Date.now() - (lastActiveByUser[profileId] ?? 0) > 5 * 60_000) return false
     return visibility === 'everyone' || (followingByUser[user.id] ?? []).includes(profileId)
   }
-  const updatePosts = (updater: (current: Post[]) => Post[]) => setPosts((current) => uniquePosts(updater(current)))
-  const addPost = (post: Post) => updatePosts((current) => current.some((item) => item.id === post.id) ? current : [post, ...current])
-  const canManagePost = (postId: string) => Boolean(user && posts.some((post) => post.id === postId && post.user.id === user.id))
-  const editPost = (postId: string, details: { caption: string; image: string }) => {
-    if (!canManagePost(postId)) return false
-    setPosts((current) => uniquePosts(current.map((post) => post.id === postId ? { ...post, caption: details.caption, image: details.image } : post)))
-    return true
+  const loadMorePosts = async (): Promise<string | null> => {
+    if (!user || !hasMorePosts || feedRequestPending.current) return null
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    feedRequestPending.current = true
+    setPostsLoading(true)
+    setPostsError('')
+    try {
+      const nextPage = feedPage + 1
+      const response = await apiRequest<PostsResponse>(`posts?page=${nextPage}&limit=10`, { token })
+      setPosts((current) => mergePosts(current, response.posts.map(apiPostToPost)))
+      setFeedPage(response.pagination.page)
+      setHasMorePosts(response.pagination.page < response.pagination.totalPages)
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load more posts right now.'
+      setPostsError(message)
+      return message
+    } finally {
+      feedRequestPending.current = false
+      setPostsLoading(false)
+    }
   }
-  const deletePost = (postId: string) => {
-    if (!canManagePost(postId)) return false
-    setPosts((current) => current.filter((post) => post.id !== postId))
-    setLikeStore((current) => {
-      const byPost = { ...current.byPost }
-      const legacyCounts = { ...current.legacyCounts }
-      delete byPost[postId]
-      delete legacyCounts[postId]
-      return { ...current, byPost, legacyCounts }
-    })
-    setSavedPostsByUser((saved) => Object.fromEntries(Object.entries(saved).map(([accountId, ids]) => [accountId, ids.filter((id) => id !== postId)])))
-    setNotificationStore((store) => Object.fromEntries(Object.entries(store).map(([accountId, items]) => [accountId, items.filter((notification) => notification.postId !== postId)])))
-    return true
+  const loadUserPosts = useCallback((userId: string): Promise<string | null> => {
+    const existing = profileRequests.current.get(userId)
+    if (existing) return existing
+    const request = (async (): Promise<string | null> => {
+      if (!mongoIdPattern.test(userId)) return null
+      const token = getStoredAuthToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+      try {
+        const first = await apiRequest<PostsResponse>(`posts/user/${encodeURIComponent(userId)}?page=1&limit=100`, { token })
+        const loaded = [...first.posts]
+        for (let page = 2; page <= first.pagination.totalPages; page += 1) {
+          const response = await apiRequest<PostsResponse>(`posts/user/${encodeURIComponent(userId)}?page=${page}&limit=100`, { token })
+          loaded.push(...response.posts)
+        }
+        const mapped = loaded.map(apiPostToPost)
+        setPosts((current) => mergePosts(current.filter((post) => post.user.id !== userId), mapped))
+        setUserPostCounts((current) => ({ ...current, [userId]: first.pagination.total }))
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : 'Unable to load this profile’s posts right now.'
+      }
+    })()
+    profileRequests.current.set(userId, request)
+    void request.finally(() => { profileRequests.current.delete(userId) })
+    return request
+  }, [])
+  const fetchExplorePage = useCallback(async (page: number, replace: boolean): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    if (exploreRequestPending.current) return null
+    exploreRequestPending.current = true
+    setExploreLoading(true)
+    setExploreError('')
+    try {
+      const response = await apiRequest<PostsResponse>(`posts/explore?page=${page}&limit=10`, { token })
+      const mapped = response.posts.map(apiPostToPost)
+      setPosts((current) => mergePosts(current, mapped))
+      setExplorePostIds((current) => {
+        const incomingIds = mapped.map((post) => post.id)
+        return replace ? [...new Set(incomingIds)] : [...new Set([...current, ...incomingIds])]
+      })
+      setExplorePage(response.pagination.page)
+      setHasMoreExplorePosts(response.pagination.page < response.pagination.totalPages)
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load Explore posts right now.'
+      setExploreError(message)
+      return message
+    } finally {
+      exploreRequestPending.current = false
+      setExploreLoading(false)
+    }
+  }, [])
+  const loadExplorePosts = useCallback(() => fetchExplorePage(1, true), [fetchExplorePage])
+  const loadMoreExplorePosts = useCallback(() => (
+    hasMoreExplorePosts ? fetchExplorePage(explorePage + 1, false) : Promise.resolve(null)
+  ), [explorePage, fetchExplorePage, hasMoreExplorePosts])
+  const updatePosts = (updater: (current: Post[]) => Post[]) => setPosts((current) => uniquePosts(updater(current)))
+  const addPost = async (details: { caption: string; imageUrl: string }): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to create a post.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    if (pendingPostActions.current.has('create-post')) return 'Your post is still being created.'
+    pendingPostActions.current.add('create-post')
+    try {
+      const response = await apiRequest<PostMutationResponse>('posts', {
+        method: 'POST',
+        token,
+        body: { caption: details.caption.trim(), imageUrl: details.imageUrl.trim() },
+      })
+      const post = apiPostToPost(response.post)
+      setPosts((current) => mergePosts([post], current))
+      setUserPostCounts((current) => ({ ...current, [user.id]: (current[user.id] ?? 0) + 1 }))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to create this post right now.'
+    } finally {
+      pendingPostActions.current.delete('create-post')
+    }
+  }
+  const canManagePost = (postId: string) => Boolean(user && posts.some((post) => post.id === postId && post.user.id === user.id))
+  const editPost = async (postId: string, details: { caption: string; imageUrl: string }): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to edit posts.'
+    if (!canManagePost(postId)) return 'You can edit only your own posts.'
+    if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `edit:${postId}`
+    if (pendingPostActions.current.has(actionKey)) return 'Your changes are already being saved.'
+    pendingPostActions.current.add(actionKey)
+    try {
+      const response = await apiRequest<PostMutationResponse>(`posts/${encodeURIComponent(postId)}`, {
+        method: 'PATCH',
+        token,
+        body: { caption: details.caption.trim(), imageUrl: details.imageUrl.trim() },
+      })
+      const updated = apiPostToPost(response.post)
+      setPosts((current) => mergePosts(current.filter((post) => post.id !== postId), [updated]))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to update this post right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
+  }
+  const deletePost = async (postId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to delete posts.'
+    if (!canManagePost(postId)) return 'You can delete only your own posts.'
+    if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `delete:${postId}`
+    if (pendingPostActions.current.has(actionKey)) return null
+    pendingPostActions.current.add(actionKey)
+    try {
+      await apiRequest<{ success: true }>(`posts/${encodeURIComponent(postId)}`, { method: 'DELETE', token })
+      setPosts((current) => current.filter((post) => post.id !== postId))
+      setExplorePostIds((current) => current.filter((id) => id !== postId))
+      setUserPostCounts((current) => ({ ...current, [user.id]: Math.max(0, (current[user.id] ?? 1) - 1) }))
+      setSavedPostsByUser((saved) => Object.fromEntries(Object.entries(saved).map(([accountId, ids]) => [accountId, ids.filter((id) => id !== postId)])))
+      setNotificationStore((store) => Object.fromEntries(Object.entries(store).map(([accountId, items]) => [accountId, items.filter((notification) => notification.postId !== postId)])))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to delete this post right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
   const isPostSaved = (postId: string) => Boolean(user && savedPostsByUser[user.id]?.includes(postId))
   const toggleSavedPost = (postId: string) => {
@@ -360,7 +558,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       return { ...saved, [user.id]: [...new Set(next)] }
     })
   }
-  const isPostLiked = (postId: string) => Boolean(user && likeStore.byPost[postId]?.includes(user.id))
+  const isPostLiked = (postId: string) => Boolean(user && posts.find((post) => post.id === postId)?.likedBy?.includes(user.id))
   const addStory = (image: string) => {
     if (!user || !image.startsWith('data:image/')) return
     const now = Date.now()
@@ -381,17 +579,20 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     })
   }
   const isStoryViewed = (storyId: string) => Boolean(user && storyViewsByUser[user.id]?.includes(storyId))
-  const visibleStories = stories.filter((story) => !blockedUserIds.includes(story.userId) && (!preferencesByUser[story.userId]?.privateAccount || story.userId === user?.id || Boolean(user && followingByUser[user.id]?.includes(story.userId))))
+  const visibleStories = stories.filter((story) => !blockedUserIds.includes(story.userId) && (!isPrivateAccount(story.userId) || story.userId === user?.id || Boolean(user && followingByUser[user.id]?.includes(story.userId))))
   const displayPosts = useMemo(() => posts.filter((post) => !blockedUserIds.includes(post.user.id)).map((post) => ({
     ...post,
     user: byId.get(post.user.id) ?? post.user,
-    likes: (likeStore.legacyCounts[post.id] ?? 0) + (likeStore.byPost[post.id]?.length ?? 0),
     comments: post.comments.filter((comment) => !blockedUsernames.has((comment.authorId ? byId.get(comment.authorId)?.username : comment.username)?.toLowerCase() ?? '')).map((comment) => {
       if (!comment.authorId) return comment
       const author = byId.get(comment.authorId)
-      return author ? { ...comment, username: author.username, authorAvatar: author.avatar } : { ...comment, username: 'Deleted user', authorAvatar: undefined }
+      return author ? { ...comment, username: author.username, authorAvatar: author.avatar } : comment
     }),
-  })), [posts, likeStore, blockedUserIds, blockedUsernames, byId])
+  })), [posts, blockedUserIds, blockedUsernames, byId])
+  const explorePosts = useMemo(() => {
+    const postById = new Map(displayPosts.map((post) => [post.id, post]))
+    return explorePostIds.map((id) => postById.get(id)).filter((post): post is Post => Boolean(post))
+  }, [displayPosts, explorePostIds])
   const savedPosts = user ? displayPosts.filter((post) => savedPostsByUser[user.id]?.includes(post.id)) : []
   const blockUser = (profileId: string) => {
     if (!user || profileId === user.id || !byId.has(profileId)) return false
@@ -404,7 +605,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
     const nextGraph = Object.fromEntries(Object.entries(followingByUser).map(([accountId, ids]) => [accountId, ids.filter((id) => !(accountId === user.id && id === profileId) && !(accountId === profileId && id === user.id))]))
     writeStored(GRAPH_KEY, nextGraph)
-    setFollowingByUser(nextGraph)
+    setFollowingGraphStore(nextGraph)
     return true
   }
   const unblockUser = (profileId: string) => {
@@ -452,7 +653,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     removeFollowRequestNotification(request)
     const nextGraph = { ...followingByUser, [request.requesterId]: [...new Set([...(followingByUser[request.requesterId] ?? []), user.id])] }
     writeStored(GRAPH_KEY, nextGraph)
-    setFollowingByUser(nextGraph)
+    setFollowingGraphStore(nextGraph)
     addNotification(request.requesterId, accountToPerson(user), 'follow_request_accepted', `follow_request_accepted:${request.id}`)
     return true
   }
@@ -464,28 +665,75 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     removeFollowRequestNotification(request)
     return true
   }
-  const toggleLike = (postId: string) => {
-    if (!user) return
+  const toggleLike = async (postId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to like posts.'
+    if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
     const post = posts.find((item) => item.id === postId)
-    if (!post) return
-    const currentLikes = likeStore.byPost[postId] ?? []
-    const alreadyLiked = currentLikes.includes(user.id)
-    setLikeStore((current) => {
-      const accounts = current.byPost[postId] ?? []
-      const nextAccounts = accounts.includes(user.id) ? accounts.filter((id) => id !== user.id) : [...new Set([...accounts, user.id])]
-      return { ...current, byPost: { ...current.byPost, [postId]: nextAccounts } }
-    })
-    const actor = accountToPerson(user)
-    if (!alreadyLiked && post.user.id !== user.id && post.user.id !== 'you' && post.user.id !== 'legacy-unattributed') addNotification(post.user.id, actor, 'like', `like:${post.id}:${user.id}`, post.id)
+    if (!post) return 'This post is no longer available.'
+    const actionKey = `like:${postId}`
+    if (pendingPostActions.current.has(actionKey)) return null
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const alreadyLiked = Boolean(post.likedBy?.includes(user.id))
+    pendingPostActions.current.add(actionKey)
+    try {
+      const response = await apiRequest<LikeMutationResponse>(`posts/${encodeURIComponent(postId)}/like`, { method: alreadyLiked ? 'DELETE' : 'POST', token })
+      if (response.liked !== !alreadyLiked) return 'The like status could not be confirmed. Please refresh and try again.'
+      setPosts((current) => current.map((item) => item.id === postId ? {
+        ...item,
+        likes: response.likeCount,
+        likedBy: response.liked ? [...new Set([...(item.likedBy ?? []), user.id])] : (item.likedBy ?? []).filter((id) => id !== user.id),
+      } : item))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to update this like right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
-  const addComment = (postId: string, text: string) => {
-    if (!user || !text.trim()) return
+  const addComment = async (postId: string, text: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to comment.'
+    if (!text.trim()) return 'Comment cannot be empty.'
+    if (text.trim().length > 1000) return 'Comment cannot exceed 1000 characters.'
+    if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `comment:${postId}`
+    if (pendingPostActions.current.has(actionKey)) return 'Please wait for the current comment to finish.'
+    pendingPostActions.current.add(actionKey)
+    try {
+      const response = await apiRequest<CommentMutationResponse>(`posts/${encodeURIComponent(postId)}/comments`, { method: 'POST', token, body: { text: text.trim() } })
+      const comment = apiCommentToComment(response.comment)
+      setPosts((current) => current.map((item) => item.id === postId && !item.comments.some((existing) => existing.id === comment.id)
+        ? { ...item, comments: [...item.comments, comment], commentCount: (item.commentCount ?? item.comments.length) + 1 }
+        : item))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to add this comment right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
+  }
+  const deleteComment = async (postId: string, commentId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to delete comments.'
     const post = posts.find((item) => item.id === postId)
-    if (!post) return
-    const actor = accountToPerson(user)
-    const commentId = crypto.randomUUID()
-    setPosts((current) => current.map((item) => item.id === postId ? { ...item, comments: [...item.comments, { id: commentId, authorId: actor.id, username: actor.username, text: text.trim() }] } : item))
-    if (post.user.id !== user.id && post.user.id !== 'you' && post.user.id !== 'legacy-unattributed') addNotification(post.user.id, actor, 'comment', `comment:${commentId}`, post.id, text.trim())
+    const comment = post?.comments.find((item) => item.id === commentId)
+    if (!comment) return 'This comment is no longer available.'
+    if (comment.authorId !== user.id) return 'You can delete only your own comments.'
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    const actionKey = `delete-comment:${postId}:${commentId}`
+    if (pendingPostActions.current.has(actionKey)) return null
+    pendingPostActions.current.add(actionKey)
+    try {
+      await apiRequest<{ success: true }>(`posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE', token })
+      setPosts((current) => current.map((item) => item.id === postId ? { ...item, comments: item.comments.filter((entry) => entry.id !== commentId), commentCount: Math.max(0, (item.commentCount ?? item.comments.length) - 1) } : item))
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to delete this comment right now.'
+    } finally {
+      pendingPostActions.current.delete(actionKey)
+    }
   }
   const notifications = user ? (notificationStore[user.id] ?? []).filter((notification) => !blockedUserIds.includes(notification.actorId) && (!notification.postId || posts.some((post) => post.id === notification.postId))) : []
   const incomingFollowRequests: IncomingFollowRequest[] = user ? (followRequestsByAccount[user.id] ?? [])
@@ -508,7 +756,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const canViewProfilePosts = (profileId: string) => {
     if (!user || profileId === user.id || profileId === 'you') return true
     if (isBlocked(profileId)) return false
-    if (!preferencesByUser[profileId]?.privateAccount) return true
+    if (!isPrivateAccount(profileId)) return true
     return (followingByUser[user.id] ?? []).includes(profileId)
   }
   const markNotificationRead = (notificationId: string) => {
@@ -569,45 +817,62 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       return next
     })
   }
-  const toggleFollow = (profileId: string) => {
-    if (!user || profileId === user.id || isBlocked(profileId) || (blocksByUser[profileId] ?? []).includes(user.id)) return
-    const current = followingByUser[user.id] ?? []
-    const isFollowingNow = current.includes(profileId)
-    const target = byId.get(profileId)
-    if (!isFollowingNow && preferencesByUser[profileId]?.privateAccount) {
-      if (hasPendingFollowRequest(profileId)) {
-        cancelFollowRequest(profileId)
-        return
-      }
-      if (!target) return
-      const request: FollowRequest = { id: crypto.randomUUID(), requesterId: user.id, targetId: profileId, createdAt: new Date().toISOString() }
-      setFollowRequestsByAccount((store) => {
-        const requests = store[profileId] ?? []
-        return requests.some((item) => item.requesterId === user.id) ? store : { ...store, [profileId]: [...requests, request] }
+  const isFollowActionPending = (profileId: string) => pendingFollowList.includes(profileId)
+  const toggleFollow = async (profileId: string): Promise<string | null> => {
+    if (!user) return 'You need to be logged in to follow users.'
+    if (profileId === user.id) return 'You cannot follow yourself.'
+    if (isBlocked(profileId) || (blocksByUser[profileId] ?? []).includes(user.id)) return 'This follow action is unavailable while either account is blocked.'
+    if (!mongoIdPattern.test(profileId)) return 'This profile is a local demo account and cannot be followed through the backend.'
+    if (pendingFollowIds.current.has(profileId)) return null
+
+    const isFollowingNow = user.following.includes(profileId)
+    pendingFollowIds.current.add(profileId)
+    setPendingFollowList((current) => [...new Set([...current, profileId])])
+    try {
+      const error = await changeFollow(profileId, !isFollowingNow)
+      if (error) return error
+      setFollowingGraphStore((current) => {
+        const ownFollowing = current[user.id] ?? user.following
+        const nextOwnFollowing = isFollowingNow
+          ? ownFollowing.filter((id) => id !== profileId)
+          : [...new Set([...ownFollowing, profileId])]
+        const next = { ...current, [user.id]: nextOwnFollowing }
+        writeStored(GRAPH_KEY, next)
+        return next
       })
-      addNotification(profileId, accountToPerson(user), 'follow_request', `follow_request:${profileId}:${user.id}`)
-      return
+      return null
+    } finally {
+      pendingFollowIds.current.delete(profileId)
+      setPendingFollowList((current) => current.filter((id) => id !== profileId))
     }
-    if (!isFollowingNow && hasPendingFollowRequest(profileId)) {
-      cancelFollowRequest(profileId)
-      return
-    }
-    const next = isFollowingNow ? current.filter((id) => id !== profileId) : [...current, profileId]
-    const updated = { ...followingByUser, [user.id]: next }
-    writeStored(GRAPH_KEY, updated)
-    setFollowingByUser(updated)
-    if (!isFollowingNow && target) addNotification(profileId, accountToPerson(user), 'follow', `follow:${profileId}:${user.id}`)
   }
-  const followersOf = (profileId: string) => Object.entries(followingByUser)
-    .filter(([followerId, following]) => following.includes(profileId) && !blockedUserIds.includes(followerId))
-    .map(([followerId]) => byId.get(followerId))
+  const followersOf = (profileId: string) => {
+    const followerIds = profileId === user?.id
+      ? user.followers
+      : Object.entries(followingByUser).filter(([, following]) => following.includes(profileId)).map(([followerId]) => followerId)
+    return [...new Set(followerIds)]
+    .filter((followerId) => !blockedUserIds.includes(followerId))
+    .map((followerId) => byId.get(followerId))
     .filter((profile): profile is Person => Boolean(profile))
-  const followingFor = (profileId: string) => (followingByUser[profileId] ?? [])
+  }
+  const followingFor = (profileId: string) => (profileId === user?.id ? user.following : followingByUser[profileId] ?? [])
     .filter((followingId) => !blockedUserIds.includes(followingId))
     .map((followingId) => byId.get(followingId))
     .filter((profile): profile is Person => Boolean(profile))
   const value: SocialContextValue = {
     posts: displayPosts,
+    postsLoading,
+    postsError,
+    hasMorePosts,
+    loadMorePosts,
+    loadUserPosts,
+    explorePosts,
+    exploreLoading,
+    exploreError,
+    hasMoreExplorePosts,
+    loadExplorePosts,
+    loadMoreExplorePosts,
+    userPostCounts,
     addPost,
     updatePosts,
     canManagePost,
@@ -619,14 +884,20 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     toggleLike,
     isPostLiked,
     addComment,
+    deleteComment,
     profiles,
     followingByUser,
     isFollowing,
     toggleFollow,
+    isFollowActionPending,
     followersOf,
     followingFor,
-    followerCount: (profileId) => followersOf(profileId).length,
-    followingCount: (profileId) => followingFor(profileId).length,
+    followerCount: (profileId) => user && profileId === user.id
+      ? user.followers.length
+      : Object.entries(followingByUser).filter(([followerId, following]) => following.includes(profileId) && !blockedUserIds.includes(followerId)).length,
+    followingCount: (profileId) => user && profileId === user.id
+      ? user.following.length
+      : (followingByUser[profileId] ?? []).filter((id) => !blockedUserIds.includes(id)).length,
     notifications,
     unreadNotificationCount: notifications.filter((notification) => !notification.read).length,
     markNotificationRead,

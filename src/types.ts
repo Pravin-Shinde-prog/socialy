@@ -4,6 +4,7 @@ export interface Person {
   name: string
   avatar: string
   bio?: string
+  isPrivate?: boolean
   followed?: boolean
 }
 
@@ -15,6 +16,7 @@ export interface Comment {
   /** Preserved for legacy comments and as a fallback if an account is deleted. */
   username: string
   text: string
+  createdAt?: string
 }
 
 export interface Post {
@@ -24,8 +26,11 @@ export interface Post {
   location?: string
   caption: string
   likes: number
+  likedBy?: string[]
+  commentCount?: number
   comments: Comment[]
   time: string
+  createdAt?: string
 }
 
 export interface Story {

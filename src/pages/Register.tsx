@@ -18,15 +18,18 @@ export default function Register() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (![fullName, username, email, password, confirmPassword].every((value) => value.trim())) { setError('Please complete every field.'); return }
     if (!emailPattern.test(email.trim())) { setError('Enter a valid email address.'); return }
     if (!usernamePattern.test(username.trim())) { setError('Username must be 3–24 characters using letters, numbers, dots or underscores.'); return }
     if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}/.test(password)) { setError('Use at least 8 characters with an uppercase letter, a lowercase letter and a number.'); return }
     if (password !== confirmPassword) { setError('Your passwords do not match.'); return }
-    const message = register({ fullName: fullName.trim(), username: username.trim(), email: email.trim(), password })
+    setSubmitting(true)
+    const message = await register({ fullName: fullName.trim(), username: username.trim(), email: email.trim(), password })
+    setSubmitting(false)
     if (message) setError(message)
     else navigate('/', { replace: true })
   }
@@ -43,7 +46,7 @@ export default function Register() {
         <label className="auth-field"><span>Confirm password</span><span className="password-wrap"><input autoComplete="new-password" type={showConfirm ? 'text' : 'password'} value={confirmPassword} onChange={(event) => { setConfirmPassword(event.target.value); setError('') }} placeholder="Type your password again" /><button type="button" className="password-toggle" aria-label={showConfirm ? 'Hide confirmation' : 'Show confirmation'} onClick={() => setShowConfirm(!showConfirm)}>{showConfirm ? <EyeOff size={18} /> : <Eye size={18} />}</button></span></label>
         <p className="password-hint">Use 8+ characters with uppercase, lowercase and a number.</p>
         {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="auth-submit" type="submit">Create account <span aria-hidden="true">→</span></button>
+        <button className="auth-submit" type="submit" disabled={submitting}>{submitting ? 'Creating account…' : <>Create account <span aria-hidden="true">→</span></>}</button>
       </form>
     </div>
   </AuthFrame>

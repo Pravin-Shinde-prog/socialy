@@ -14,5 +14,6 @@ export function accountToPerson(account: AuthUser): Person {
     name: account.fullName,
     avatar: account.avatar || avatarForName(account.fullName),
     bio: account.bio ?? '',
+    isPrivate: account.isPrivate,
   }
 }

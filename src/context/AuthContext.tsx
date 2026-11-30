@@ -1,15 +1,35 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
-import { people } from '../data'
-import { readStored, writeStored } from '../storage'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ApiError, apiRequest } from '../api/client'
 
 export interface AuthUser {
   id: string
   fullName: string
   username: string
   email: string
-  password: string
-  bio?: string
+  profilePicture: string
+  bio: string
+  followers: string[]
+  following: string[]
+  isPrivate: boolean
+  /** Kept as a presentation alias for existing profile and social components. */
   avatar?: string
+}
+
+interface UserSearchResponse {
+  success: true
+  users: ApiUser[]
+}
+
+interface FollowResponse {
+  success: true
+  isFollowing: boolean
+}
+
+export interface RegisterDetails {
+  fullName: string
+  username: string
+  email: string
+  password: string
 }
 
 export interface ProfileUpdate {
@@ -17,209 +37,307 @@ export interface ProfileUpdate {
   username: string
   bio: string
   avatar: string
+  isPrivate?: boolean
 }
 
 interface AuthContextValue {
   user: AuthUser | null
   accounts: AuthUser[]
-  login: (identity: string, password: string, remember: boolean) => string | null
-  register: (details: Omit<AuthUser, 'id'>) => string | null
-  updateProfile: (details: ProfileUpdate) => string | null
+  loading: boolean
+  sessionError: string
+  login: (email: string, password: string, remember: boolean) => Promise<string | null>
+  register: (details: RegisterDetails) => Promise<string | null>
+  updateProfile: (details: ProfileUpdate) => Promise<string | null>
+  searchUsers: (query: string) => Promise<string | null>
+  changeFollow: (targetId: string, follow: boolean) => Promise<string | null>
   changePassword: (currentPassword: string, newPassword: string) => string | null
   deleteAccount: () => string | null
   logout: () => void
 }
 
-const ACCOUNTS_KEY = 'socialy-demo-accounts'
-const PERSISTENT_SESSION_KEY = 'socialy-demo-auth-user'
-const SESSION_KEY = 'socialy-demo-session-user'
-const USER_DATA_KEYS = ['socialy-demo-follow-graph', 'socialy-demo-saved-posts', 'socialy-demo-notifications', 'socialy-demo-conversations', 'socialy-demo-preferences', 'socialy-demo-post-likes', 'socialy-demo-story-views', 'socialy-demo-blocked-users', 'socialy-demo-user-reports', 'socialy-demo-follow-requests', 'socialy-demo-last-active']
+interface ApiUser {
+  id: string
+  fullName: string
+  username: string
+  email?: string
+  profilePicture?: string
+  bio?: string
+  followers?: string[]
+  following?: string[]
+  isPrivate?: boolean
+}
+
+interface AuthResponse {
+  success: true
+  message: string
+  token: string
+  user: ApiUser
+}
+
+interface MeResponse {
+  success: true
+  user: ApiUser
+}
+
+interface ProfileResponse {
+  success: true
+  user: ApiUser
+}
+
+const LEGACY_ACCOUNTS_KEY = 'socialy-demo-accounts'
+const PERSISTENT_TOKEN_KEY = 'socialy-auth-token'
+const SESSION_TOKEN_KEY = 'socialy-session-token'
+const LEGACY_PERSISTENT_SESSION_KEY = 'socialy-demo-auth-user'
+const LEGACY_SESSION_KEY = 'socialy-demo-session-user'
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-function readAccounts(): AuthUser[] {
-  try {
-    const value: unknown = readStored(ACCOUNTS_KEY, [])
-    return Array.isArray(value) ? value as AuthUser[] : []
-  } catch { return [] }
+function normalizeUser(user: ApiUser): AuthUser {
+  const profilePicture = typeof user.profilePicture === 'string' ? user.profilePicture : ''
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    username: user.username,
+    email: user.email ?? '',
+    profilePicture,
+    avatar: profilePicture,
+    bio: typeof user.bio === 'string' ? user.bio : '',
+    followers: Array.isArray(user.followers) ? user.followers : [],
+    following: Array.isArray(user.following) ? user.following : [],
+    isPrivate: user.isPrivate === true,
+  }
 }
 
-function readUser(): AuthUser | null {
-  try {
-    const id = localStorage.getItem(PERSISTENT_SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY)
-    return id ? readAccounts().find((account) => account.id === id) ?? null : null
-  } catch { return null }
+function readLegacyProfiles(): AuthUser[] {
+  let raw: string | null
+  try { raw = localStorage.getItem(LEGACY_ACCOUNTS_KEY) } catch { return [] }
+  if (!raw) return []
+
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return [] }
+  if (!Array.isArray(parsed)) return []
+
+  const accounts = parsed.flatMap((item): AuthUser[] => {
+    if (!item || typeof item !== 'object') return []
+    const value = item as Record<string, unknown>
+    if (typeof value.id !== 'string' || typeof value.fullName !== 'string' || typeof value.username !== 'string') return []
+    const picture = typeof value.profilePicture === 'string'
+      ? value.profilePicture
+      : typeof value.avatar === 'string' ? value.avatar : ''
+    return [{
+      id: value.id,
+      fullName: value.fullName,
+      username: value.username,
+      email: typeof value.email === 'string' ? value.email : '',
+      profilePicture: picture,
+      avatar: picture,
+      bio: typeof value.bio === 'string' ? value.bio : '',
+      followers: Array.isArray(value.followers) ? value.followers.filter((id): id is string => typeof id === 'string') : [],
+      following: Array.isArray(value.following) ? value.following.filter((id): id is string => typeof id === 'string') : [],
+      isPrivate: value.isPrivate === true,
+    }]
+  })
+
+  // Keep legacy demo profiles available to local social data, but remove their
+  // old plaintext passwords because they are no longer authentication records.
+  if (parsed.some((item) => Boolean(item && typeof item === 'object' && 'password' in item))) {
+    try { localStorage.setItem(LEGACY_ACCOUNTS_KEY, JSON.stringify(accounts)) } catch { /* The app never uses legacy passwords for auth. */ }
+  }
+  return accounts
 }
 
-function readObjectStore(key: string): Record<string, unknown> {
+function readToken(): string | null {
   try {
-    const value: unknown = readStored(key, {})
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-  } catch { return {} }
+    const persistentToken = localStorage.getItem(PERSISTENT_TOKEN_KEY)
+    if (persistentToken) return persistentToken
+  } catch { /* Try the tab-scoped session below. */ }
+  try { return sessionStorage.getItem(SESSION_TOKEN_KEY) } catch { return null }
+}
+
+// eslint-disable-next-line react/only-export-components
+export function getStoredAuthToken(): string | null {
+  return readToken()
+}
+
+function persistToken(token: string, remember: boolean): boolean {
+  try {
+    localStorage.removeItem(PERSISTENT_TOKEN_KEY)
+    sessionStorage.removeItem(SESSION_TOKEN_KEY)
+    localStorage.removeItem(LEGACY_PERSISTENT_SESSION_KEY)
+    sessionStorage.removeItem(LEGACY_SESSION_KEY)
+    if (remember) localStorage.setItem(PERSISTENT_TOKEN_KEY, token)
+    else sessionStorage.setItem(SESSION_TOKEN_KEY, token)
+    return true
+  } catch { return false }
+}
+
+function clearToken() {
+  try { localStorage.removeItem(PERSISTENT_TOKEN_KEY) } catch { /* Best effort. */ }
+  try { sessionStorage.removeItem(SESSION_TOKEN_KEY) } catch { /* Best effort. */ }
+  try { localStorage.removeItem(LEGACY_PERSISTENT_SESSION_KEY) } catch { /* Best effort. */ }
+  try { sessionStorage.removeItem(LEGACY_SESSION_KEY) } catch { /* Best effort. */ }
+}
+
+function mergeAccount(accounts: AuthUser[], user: AuthUser): AuthUser[] {
+  return [...accounts.filter((account) => account.id !== user.id && account.username.toLowerCase() !== user.username.toLowerCase()), user]
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'The request could not be completed. Please try again.'
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(readUser)
-  const [accounts, setAccounts] = useState<AuthUser[]>(readAccounts)
+  const [user, setUser] = useState<AuthUser | null>(null)
+  const [accounts, setAccounts] = useState<AuthUser[]>(readLegacyProfiles)
+  const [loading, setLoading] = useState(() => Boolean(readToken()))
+  const [sessionError, setSessionError] = useState('')
+
+  useEffect(() => {
+    const token = readToken()
+    if (!token) return
+    let active = true
+
+    void apiRequest<MeResponse>('auth/me', { token })
+      .then((response) => {
+        if (!active) return
+        const restoredUser = normalizeUser(response.user)
+        setUser(restoredUser)
+        setAccounts((current) => mergeAccount(current, restoredUser))
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        if (error instanceof ApiError && error.status === 401) clearToken()
+        setUser(null)
+        setSessionError(errorMessage(error))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => { active = false }
+  }, [])
+
+  const searchUsers = useCallback(async (query: string): Promise<string | null> => {
+    const token = readToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      const response = await apiRequest<UserSearchResponse>(`users/search?q=${encodeURIComponent(query)}&limit=100`, { token })
+      const foundUsers = response.users.map(normalizeUser)
+      setAccounts((current) => foundUsers.reduce<AuthUser[]>(mergeAccount, current))
+      return null
+    } catch (error) {
+      return errorMessage(error)
+    }
+  }, [])
 
   const value = useMemo<AuthContextValue>(() => ({
     user,
     accounts,
-    login(identity, password, remember) {
-      const storedAccounts = readAccounts()
-      const account = storedAccounts.find((item) => item.email.toLowerCase() === identity.trim().toLowerCase() || item.username.toLowerCase() === identity.trim().toLowerCase())
-      if (!account || account.password !== password) return 'We couldn’t find an account with those details. Check your username/email and password.'
-      setAccounts(storedAccounts)
-      localStorage.removeItem(PERSISTENT_SESSION_KEY)
-      sessionStorage.removeItem(SESSION_KEY)
-      if (remember && !writeStored(PERSISTENT_SESSION_KEY, account.id)) return 'Browser storage is unavailable. Could not preserve this login.'
-      else sessionStorage.setItem(SESSION_KEY, account.id)
-      setUser(account)
-      return null
+    loading,
+    sessionError,
+    async login(email, password, remember) {
+      try {
+        const response = await apiRequest<AuthResponse>('auth/login', {
+          method: 'POST',
+          body: { email: email.trim(), password },
+        })
+        if (!persistToken(response.token, remember)) return 'Browser storage is unavailable. Could not preserve this login.'
+        const profile = await apiRequest<MeResponse>('auth/me', { token: response.token }).catch(() => null)
+        const authenticatedUser = normalizeUser(profile?.user ?? response.user)
+        setAccounts((current) => mergeAccount(current, authenticatedUser))
+        setUser(authenticatedUser)
+        setSessionError('')
+        return null
+      } catch (error) {
+        return errorMessage(error)
+      }
     },
-    register(details) {
-      const accounts = readAccounts()
-      if (accounts.some((item) => item.email.toLowerCase() === details.email.trim().toLowerCase())) return 'An account with this email already exists.'
-      if (accounts.some((item) => item.username.toLowerCase() === details.username.trim().toLowerCase()) || people.some((item) => item.username.toLowerCase() === details.username.trim().toLowerCase())) return 'That username is already taken.'
-      const account = { ...details, id: `user-${crypto.randomUUID()}` }
-      const nextAccounts = [...accounts, account]
-      if (!writeStored(ACCOUNTS_KEY, nextAccounts)) return 'Could not save this account. Check browser storage availability and try again.'
-      setAccounts(nextAccounts)
-      if (!writeStored(PERSISTENT_SESSION_KEY, account.id)) return 'Account created, but the login could not be preserved. Please sign in again.'
-      sessionStorage.removeItem(SESSION_KEY)
-      setUser(account)
-      return null
+    async register(details) {
+      const normalizedDetails = {
+        fullName: details.fullName.trim(),
+        username: details.username.trim(),
+        email: details.email.trim().toLowerCase(),
+        password: details.password,
+      }
+
+      try {
+        const response = await apiRequest<AuthResponse>('auth/register', { method: 'POST', body: normalizedDetails })
+        if (!persistToken(response.token, true)) return 'Your account was created, but this browser could not save the session. Please log in.'
+        const profile = await apiRequest<MeResponse>('auth/me', { token: response.token }).catch(() => null)
+        const authenticatedUser = normalizeUser(profile?.user ?? response.user)
+        setAccounts((current) => mergeAccount(current, authenticatedUser))
+        setUser(authenticatedUser)
+        setSessionError('')
+        return null
+      } catch (error) {
+        return errorMessage(error)
+      }
     },
-    updateProfile(details) {
+    async updateProfile(details) {
       if (!user) return 'You need to be logged in to edit your profile.'
-      const normalizedUsername = details.username.trim().toLowerCase()
-      if (people.some((item) => item.username.toLowerCase() === normalizedUsername) || accounts.some((item) => item.id !== user.id && item.username.toLowerCase() === normalizedUsername)) return 'That username is already taken.'
-      const nextUser = { ...user, ...details, fullName: details.fullName.trim(), username: details.username.trim(), bio: details.bio.trim() }
-      const nextAccounts = accounts.map((item) => item.id === user.id ? nextUser : item)
-      if (!writeStored(ACCOUNTS_KEY, nextAccounts)) return 'Could not save your profile changes. Check browser storage availability and try again.'
-      setAccounts(nextAccounts)
-      setUser(nextUser)
-      return null
+      const token = readToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+
+      try {
+        const response = await apiRequest<ProfileResponse>('users/me', {
+          method: 'PATCH',
+          token,
+          body: {
+            fullName: details.fullName.trim(),
+            username: details.username.trim(),
+            bio: details.bio.trim(),
+            profilePicture: details.avatar,
+            isPrivate: details.isPrivate ?? user.isPrivate,
+          },
+        })
+        const updatedUser = normalizeUser(response.user)
+        setUser(updatedUser)
+        setAccounts((current) => mergeAccount(current, updatedUser))
+        return null
+      } catch (error) {
+        return errorMessage(error)
+      }
     },
-    changePassword(currentPassword, newPassword) {
-      if (!user) return 'You need to be logged in to change your password.'
-      if (user.password !== currentPassword) return 'Your current password is incorrect.'
-      const nextUser = { ...user, password: newPassword }
-      const nextAccounts = accounts.map((item) => item.id === user.id ? nextUser : item)
-      if (!writeStored(ACCOUNTS_KEY, nextAccounts)) return 'Could not save your password change. Check browser storage availability and try again.'
-      setAccounts(nextAccounts)
-      setUser(nextUser)
-      return null
+    searchUsers,
+    async changeFollow(targetId, follow) {
+      if (!user) return 'You need to be logged in to follow users.'
+      if (targetId === user.id) return 'You cannot follow yourself.'
+      const token = readToken()
+      if (!token) return 'Your session has expired. Please log in again.'
+      try {
+        const response = await apiRequest<FollowResponse>(`users/${encodeURIComponent(targetId)}/follow`, {
+          method: follow ? 'POST' : 'DELETE',
+          token,
+        })
+        if (response.isFollowing !== follow) return 'The follow status could not be confirmed. Please refresh and try again.'
+        setUser((current) => current ? {
+          ...current,
+          following: response.isFollowing
+            ? [...new Set([...current.following, targetId])]
+            : current.following.filter((id) => id !== targetId),
+        } : current)
+        setAccounts((current) => current.map((account) => account.id === user.id
+          ? { ...account, following: response.isFollowing ? [...new Set([...account.following, targetId])] : account.following.filter((id) => id !== targetId) }
+          : account))
+        return null
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 501) {
+          return 'This account is private. Follow requests are not supported yet.'
+        }
+        return errorMessage(error)
+      }
+    },
+    changePassword() {
+      return 'Password changes are not available through the backend yet.'
     },
     deleteAccount() {
-      if (!user) return 'No account is currently signed in.'
-      const snapshot: Record<string, string | null> = {}
-      try {
-        for (let index = 0; index < localStorage.length; index++) {
-          const key = localStorage.key(index)
-          if (key && !key.endsWith('.recovery')) snapshot[key] = localStorage.getItem(key)
-        }
-        // Fail before mutating anything if a primary data record is malformed.
-        for (const key of [ACCOUNTS_KEY, 'socialy-demo-posts', ...USER_DATA_KEYS, 'socialy-demo-stories']) {
-          const raw = localStorage.getItem(key)
-          if (raw !== null) JSON.parse(raw)
-        }
-      } catch {
-        return 'Account deletion was stopped because some saved data could not be read. Your account and data were left unchanged.'
-      }
-      try {
-      const accountId = user.id
-      const nextAccounts = accounts.filter((item) => item.id !== accountId)
-      localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(nextAccounts))
-
-      const postsKey = 'socialy-demo-posts'
-      const removedPostIds = new Set<string>()
-        const posts = JSON.parse(localStorage.getItem(postsKey) ?? '[]') as Array<{ id: string; user?: { id?: string }; comments?: Array<{ authorId?: string }> }>
-        for (const post of posts) if (post.user?.id === accountId) removedPostIds.add(post.id)
-        const keptPosts = posts.filter((post) => !removedPostIds.has(post.id))
-        localStorage.setItem(postsKey, JSON.stringify(keptPosts))
-        const saved = readObjectStore('socialy-demo-saved-posts')
-        for (const [id, postIds] of Object.entries(saved)) saved[id] = Array.isArray(postIds) ? postIds.filter((postId) => typeof postId === 'string' && !removedPostIds.has(postId)) : []
-        delete saved[accountId]
-        localStorage.setItem('socialy-demo-saved-posts', JSON.stringify(saved))
-
-        const likes = JSON.parse(localStorage.getItem('socialy-demo-post-likes') ?? 'null') as { byPost?: Record<string, unknown>; legacyCounts?: Record<string, unknown> } | null
-        if (likes?.byPost && typeof likes.byPost === 'object') {
-          for (const [postId, accountIds] of Object.entries(likes.byPost)) {
-            if (removedPostIds.has(postId)) delete likes.byPost[postId]
-            else likes.byPost[postId] = Array.isArray(accountIds) ? accountIds.filter((id) => id !== accountId) : []
-          }
-          for (const postId of removedPostIds) if (likes.legacyCounts) delete likes.legacyCounts[postId]
-          localStorage.setItem('socialy-demo-post-likes', JSON.stringify(likes))
-        }
-
-        const stories = JSON.parse(localStorage.getItem('socialy-demo-stories') ?? '[]') as Array<{ id?: string; userId?: string }>
-        const removedStoryIds = new Set(stories.filter((story) => story.userId === accountId && typeof story.id === 'string').map((story) => story.id as string))
-        localStorage.setItem('socialy-demo-stories', JSON.stringify(stories.filter((story) => story.userId !== accountId)))
-        const views = readObjectStore('socialy-demo-story-views')
-        for (const [id, storyIds] of Object.entries(views)) views[id] = Array.isArray(storyIds) ? storyIds.filter((storyId) => !removedStoryIds.has(String(storyId))) : []
-        delete views[accountId]
-        localStorage.setItem('socialy-demo-story-views', JSON.stringify(views))
-
-      const follows = readObjectStore('socialy-demo-follow-graph')
-      delete follows[accountId]
-      for (const [id, followedIds] of Object.entries(follows)) follows[id] = Array.isArray(followedIds) ? followedIds.filter((followedId) => followedId !== accountId) : []
-      localStorage.setItem('socialy-demo-follow-graph', JSON.stringify(follows))
-      if (localStorage.getItem('socialy-demo-auth-user') === accountId || sessionStorage.getItem('socialy-demo-session-user') === accountId) localStorage.removeItem('socialy-demo-follows')
-
-      const followRequests = readObjectStore('socialy-demo-follow-requests')
-      delete followRequests[accountId]
-      for (const [targetId, requests] of Object.entries(followRequests)) followRequests[targetId] = Array.isArray(requests) ? requests.filter((request) => !request || typeof request !== 'object' || (request as { requesterId?: string }).requesterId !== accountId) : []
-      localStorage.setItem('socialy-demo-follow-requests', JSON.stringify(followRequests))
-
-      const blocks = readObjectStore('socialy-demo-blocked-users')
-      delete blocks[accountId]
-      for (const [id, blockedIds] of Object.entries(blocks)) blocks[id] = Array.isArray(blockedIds) ? blockedIds.filter((blockedId) => blockedId !== accountId) : []
-      localStorage.setItem('socialy-demo-blocked-users', JSON.stringify(blocks))
-      const reports = readObjectStore('socialy-demo-user-reports')
-      delete reports[accountId]
-      for (const [id, values] of Object.entries(reports)) reports[id] = Array.isArray(values) ? values.filter((report) => !report || typeof report !== 'object' || (report as { targetId?: string }).targetId !== accountId) : []
-      localStorage.setItem('socialy-demo-user-reports', JSON.stringify(reports))
-
-      const notifications = readObjectStore('socialy-demo-notifications')
-      delete notifications[accountId]
-      for (const [id, values] of Object.entries(notifications)) notifications[id] = Array.isArray(values) ? values.filter((item) => !item || typeof item !== 'object' || ((item as { actorId?: string; postId?: string }).actorId !== accountId && !removedPostIds.has((item as { postId?: string }).postId ?? ''))) : []
-      localStorage.setItem('socialy-demo-notifications', JSON.stringify(notifications))
-
-      const conversations = readObjectStore('socialy-demo-conversations')
-      delete conversations[accountId]
-      for (const [id, values] of Object.entries(conversations)) conversations[id] = Array.isArray(values) ? values.filter((item) => !item || typeof item !== 'object' || (item as { participantId?: string }).participantId !== accountId) : []
-      localStorage.setItem('socialy-demo-conversations', JSON.stringify(conversations))
-
-      for (const key of USER_DATA_KEYS) {
-        if (key === 'socialy-demo-follow-graph' || key === 'socialy-demo-saved-posts' || key === 'socialy-demo-notifications' || key === 'socialy-demo-conversations' || key === 'socialy-demo-post-likes' || key === 'socialy-demo-blocked-users' || key === 'socialy-demo-user-reports' || key === 'socialy-demo-follow-requests') continue
-        const store = readObjectStore(key)
-        delete store[accountId]
-        localStorage.setItem(key, JSON.stringify(store))
-      }
-      localStorage.removeItem(PERSISTENT_SESSION_KEY)
-      sessionStorage.removeItem(SESSION_KEY)
-      document.documentElement.dataset.theme = 'light'
-      setAccounts(nextAccounts)
-      setUser(null)
-      return null
-      } catch {
-        // Restore every existing localStorage entry if cleanup could not finish.
-        try {
-          for (let index = localStorage.length - 1; index >= 0; index--) {
-            const key = localStorage.key(index)
-            if (key && !(key in snapshot) && !key.endsWith('.recovery')) localStorage.removeItem(key)
-          }
-          for (const [key, value] of Object.entries(snapshot)) if (value !== null) localStorage.setItem(key, value)
-        } catch { /* A storage failure may also prevent rollback; report below. */ }
-        return 'Account cleanup could not be completed. Socialy restored saved data where browser storage allowed; try again after freeing storage space.'
-      }
+      return 'Account deletion is not available through the backend yet.'
     },
     logout() {
-      localStorage.removeItem(PERSISTENT_SESSION_KEY)
-      sessionStorage.removeItem(SESSION_KEY)
+      clearToken()
+      setSessionError('')
       setUser(null)
     },
-  }), [accounts, user])
+  }), [accounts, loading, searchUsers, sessionError, user])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

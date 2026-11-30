@@ -20,6 +20,6 @@ export default function AuthFrame({ children, footer, variant = 'login' }: AuthF
       </div>
       <span className="auth-visual-footer">A more colorful corner of your day</span>
     </section>
-    <section className="auth-content"><div className="auth-form-wrap">{children}{footer}</div><p className="auth-demo-note">Demo authentication only · Don’t use a real password</p></section>
+    <section className="auth-content"><div className="auth-form-wrap">{children}{footer}</div><p className="auth-demo-note">Use your Socialy account to sign in.</p></section>
   </main>
 }
