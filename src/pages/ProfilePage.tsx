@@ -41,6 +41,7 @@ export default function ProfilePage() {
   const profilePosts = useMemo(() => social.posts.filter((post) => post.user.id === profile?.id), [social.posts, profile?.id])
   const loadUserProfile = social.loadUserProfile
   const loadUserPosts = social.loadUserPosts
+  const loadUserConnections = social.loadUserConnections
   useEffect(() => {
     if (!foundProfileId) return
     void loadUserProfile(foundProfileId)
@@ -49,6 +50,10 @@ export default function ProfilePage() {
     if (!foundProfileId || !canSeePosts) return
     void loadUserPosts(foundProfileId).then((error) => setProfilePostsError(error ?? ''))
   }, [canSeePosts, foundProfileId, loadUserPosts])
+  useEffect(() => {
+    if (!foundProfileId || !connections) return
+    void loadUserConnections(foundProfileId, connections)
+  }, [connections, foundProfileId, loadUserConnections])
   if (!profile) return lookedUpUsername === requestedUsername ? <Navigate to="/" replace /> : <main className="profile-page" role="status">Loading profile…</main>
 
   const handleBlock = async () => {
@@ -85,7 +90,7 @@ export default function ProfilePage() {
         <div className="profile-bio"><strong>{profile.name}</strong>{!ownProfile && social.isActivityVisible(profile.id) && <span className="profile-activity-indicator">Active recently</span>}{profile.bio && <p>{profile.bio}</p>}</div>
       </div>
     </section>
-    <section className="profile-post-section"><div className="profile-post-tab"><Grid3X3 size={15} /><span>POSTS</span></div>{profilePostsError && <p className="profile-action-notice" role="alert">{profilePostsError}</p>}{blocked ? <div className="profile-empty"><span className="profile-empty-icon"><ShieldBan size={28} /></span><h2>You blocked this account</h2><p>Their posts and comments are hidden from your account.</p><button className="profile-follow-button" onClick={() => { void handleUnblock() }}>Unblock</button></div> : !canSeePosts ? <div className="profile-empty"><span className="profile-empty-icon"><Grid3X3 size={28} /></span><h2>This account is private</h2><p>Follow this account to see their posts.</p></div> : profilePosts.length ? <div className="profile-post-grid">{profilePosts.map((post) => <article className="profile-grid-post" key={post.id}><img src={post.image} alt={post.caption || `Post by ${profile.username}`} /><span>{post.caption}</span></article>)}</div> : <div className="profile-empty"><span className="profile-empty-icon"><Grid3X3 size={28} /></span><h2>{profilePostsError ? 'Posts are unavailable' : 'No posts yet'}</h2>{ownProfile && <p>When you share a photo, it will appear on your profile.</p>}</div>}</section>
+    <section className="profile-post-section"><div className="profile-post-tab"><Grid3X3 size={15} /><span>POSTS</span></div>{profilePostsError && <p className="profile-action-notice" role="alert">{profilePostsError}</p>}{blocked ? <div className="profile-empty"><span className="profile-empty-icon"><ShieldBan size={28} /></span><h2>You blocked this account</h2><p>Their posts and comments are hidden from your account.</p><button className="profile-follow-button" onClick={() => { void handleUnblock() }}>Unblock</button></div> : !canSeePosts ? <div className="profile-empty"><span className="profile-empty-icon"><Grid3X3 size={28} /></span><h2>This account is private</h2><p>Follow this account to see their posts.</p></div> : profilePosts.length ? <><div className="profile-post-grid">{profilePosts.map((post) => <article className="profile-grid-post" key={post.id}><img src={post.image} alt={post.caption || `Post by ${profile.username}`} /><span>{post.caption}</span></article>)}</div>{social.hasMoreUserPosts(profile.id) && <button className="load-more-posts" disabled={social.isUserPostsLoading(profile.id)} onClick={() => { void social.loadMoreUserPosts(profile.id) }}>{social.isUserPostsLoading(profile.id) ? 'Loading…' : 'Load more posts'}</button>}</> : <div className="profile-empty"><span className="profile-empty-icon"><Grid3X3 size={28} /></span><h2>{profilePostsError ? 'Posts are unavailable' : 'No posts yet'}</h2>{ownProfile && <p>When you share a photo, it will appear on your profile.</p>}</div>}</section>
     {editing && <EditProfileModal profile={profile} onClose={() => setEditing(false)} onSave={async (details) => { const error = await updateProfile(details); if (!error) { const updatedProfile = { ...profile, name: details.fullName, username: details.username, bio: details.bio, avatar: details.avatar, isPrivate: details.isPrivate }; social.updatePreferences({ privateAccount: details.isPrivate }); social.updatePosts((posts) => posts.map((post) => post.user.id === profile.id ? { ...post, user: updatedProfile } : post)); setProfileNotice('Profile updated successfully.'); if (profile.username !== details.username) navigate(`/profile/${encodeURIComponent(details.username)}`, { replace: true }); } return error }} />}
     {connections && <ProfileConnectionsModal title={connections} profiles={connections === 'followers' ? followers : following} onClose={() => setConnections(null)} />}
   </main>

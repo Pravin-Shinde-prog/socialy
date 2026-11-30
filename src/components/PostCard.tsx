@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { Bookmark, Heart, MessageCircle, MoreHorizontal, Send, Trash2, Pencil } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { Post } from '../types'
@@ -19,7 +19,7 @@ interface PostCardProps {
   onDelete: (id: string) => Promise<string | null>
 }
 
-export default function PostCard({ post, currentUserId, isLiked, isSaved, isOwner, onLike, onSave, onComment, onDeleteComment, onEdit, onDelete }: PostCardProps) {
+const PostCard = memo(function PostCard({ post, currentUserId, isLiked, isSaved, isOwner, onLike, onSave, onComment, onDeleteComment, onEdit, onDelete }: PostCardProps) {
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [comment, setComment] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -124,4 +124,6 @@ export default function PostCard({ post, currentUserId, isLiked, isSaved, isOwne
     {editing && <EditPostModal post={post} onClose={() => setEditing(false)} onSave={(details) => onEdit(post.id, details)} />}
     {confirmingDelete && <div className="post-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !deletePending) setConfirmingDelete(false) }}><section className="delete-post-dialog" role="alertdialog" aria-modal="true" aria-labelledby={`delete-post-title-${post.id}`}><h2 id={`delete-post-title-${post.id}`}>Delete post?</h2><p>This post will be removed from your feed, profile, and saved collections.</p><button className="delete-post-confirm" disabled={deletePending} onClick={() => void confirmDeletePost()}>{deletePending ? 'Deleting…' : 'Delete'}</button><button className="delete-post-cancel" disabled={deletePending} onClick={() => setConfirmingDelete(false)}>Cancel</button></section></div>}
   </article>
-}
+})
+
+export default PostCard

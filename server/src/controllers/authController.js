@@ -4,6 +4,27 @@ import User from '../models/User.js'
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+export function serializeAuthUser(user) {
+  return {
+    id: user._id.toString(),
+    fullName: user.fullName,
+    username: user.username,
+    email: user.email,
+    profilePicture: user.profilePicture ?? '',
+    bio: user.bio ?? '',
+    followers: (user.followers ?? []).map((followerId) => followerId.toString()),
+    following: (user.following ?? []).map((followingId) => followingId.toString()),
+    isPrivate: user.isPrivate === true,
+    whoCanMessage: user.whoCanMessage ?? 'everyone',
+    activityVisibility: user.activityVisibility ?? 'everyone',
+    notifyLikes: user.notifyLikes !== false,
+    notifyComments: user.notifyComments !== false,
+    notifyFollows: user.notifyFollows !== false,
+    theme: user.theme === 'dark' ? 'dark' : 'light',
+    blockedUsers: (user.blockedUsers ?? []).map((blockedId) => blockedId.toString()),
+  }
+}
+
 export async function register(request, response) {
   try {
     const { fullName, username, email, password } = request.body ?? {}
@@ -49,15 +70,7 @@ export async function register(request, response) {
       success: true,
       message: 'Account registered successfully.',
       token,
-      user: {
-        id: user._id.toString(),
-        fullName: user.fullName,
-        username: user.username,
-        email: user.email,
-        profilePicture: user.profilePicture,
-        bio: user.bio,
-        isPrivate: user.isPrivate,
-      },
+      user: serializeAuthUser(user),
     })
   } catch (error) {
     if (error?.code === 11000) {
@@ -81,7 +94,7 @@ export async function login(request, response) {
     }
 
     const normalizedEmail = email.trim().toLowerCase()
-    const user = await User.findOne({ email: normalizedEmail }).select('+password')
+    const user = await User.findOne({ email: normalizedEmail }).select('+password').lean()
     if (!user || !(await bcrypt.compare(password, user.password))) {
       return response.status(401).json({ success: false, message: 'Invalid email or password.' })
     }
@@ -91,15 +104,7 @@ export async function login(request, response) {
       success: true,
       message: 'Login successful.',
       token,
-      user: {
-        id: user._id.toString(),
-        fullName: user.fullName,
-        username: user.username,
-        email: user.email,
-        profilePicture: user.profilePicture,
-        bio: user.bio,
-        isPrivate: user.isPrivate,
-      },
+      user: serializeAuthUser(user),
     })
   } catch {
     return response.status(500).json({ success: false, message: 'Unable to log in right now.' })
@@ -114,23 +119,6 @@ export function getMe(request, response) {
 
   return response.status(200).json({
     success: true,
-    user: {
-      id: user._id.toString(),
-      fullName: user.fullName,
-      username: user.username,
-      email: user.email,
-      profilePicture: user.profilePicture,
-      bio: user.bio,
-      followers: user.followers.map((followerId) => followerId.toString()),
-      following: user.following.map((followingId) => followingId.toString()),
-      isPrivate: user.isPrivate,
-      whoCanMessage: user.whoCanMessage ?? 'everyone',
-      activityVisibility: user.activityVisibility ?? 'everyone',
-      notifyLikes: user.notifyLikes !== false,
-      notifyComments: user.notifyComments !== false,
-      notifyFollows: user.notifyFollows !== false,
-      theme: user.theme === 'dark' ? 'dark' : 'light',
-      blockedUsers: (user.blockedUsers ?? []).map((blockedId) => blockedId.toString()),
-    },
+    user: serializeAuthUser(user),
   })
 }

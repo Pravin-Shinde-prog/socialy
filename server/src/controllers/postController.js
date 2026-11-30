@@ -507,30 +507,34 @@ export async function getSavedPosts(request, response) {
   const { page, limit } = pagination.value
   try {
     const hiddenUserIds = await getHiddenUserIds(request.user)
-    const hiddenSet = new Set(hiddenUserIds.map((id) => id.toString()))
+    const hiddenPostIds = hiddenUserIds.length
+      ? await Post.find({ user: { $in: hiddenUserIds } }).distinct('_id')
+      : []
 
-    const entries = await SavedPost.find({ user: request.user._id })
-      .sort({ createdAt: -1, _id: -1 })
-      .populate({
-        path: 'post',
-        populate: [
-          { path: 'user', select: ownerProjection },
-          { path: 'comments.user', select: ownerProjection },
-        ],
-      })
-      .exec()
+    const filter = hiddenPostIds.length
+      ? { user: request.user._id, post: { $nin: hiddenPostIds } }
+      : { user: request.user._id }
 
-    const visiblePosts = entries
+    const [entries, total] = await Promise.all([
+      SavedPost.find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate({
+          path: 'post',
+          select: 'user caption imageUrl likes comments createdAt',
+          populate: [
+            { path: 'user', select: ownerProjection },
+            { path: 'comments.user', select: ownerProjection },
+          ],
+        })
+        .lean(),
+      SavedPost.countDocuments(filter),
+    ])
+
+    const posts = entries
       .map((entry) => entry.post)
-      .filter((post) => {
-        if (!post || !post.user) return false
-        const ownerId = post.user._id ? post.user._id.toString() : post.user.toString()
-        return !hiddenSet.has(ownerId)
-      })
-
-    const total = visiblePosts.length
-    const start = (page - 1) * limit
-    const posts = visiblePosts.slice(start, start + limit)
+      .filter((post) => Boolean(post && post.user))
 
     return response.status(200).json({
       success: true,

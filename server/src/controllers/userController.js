@@ -239,9 +239,68 @@ export async function getUserProfile(request, response) {
   try {
     const targetUser = await User.findById(userId)
       .select('fullName username bio profilePicture isPrivate followers following blockedUsers')
-      .populate('followers', 'username fullName profilePicture')
-      .populate('following', 'username fullName profilePicture')
-      .exec()
+      .lean()
+
+    if (!targetUser) {
+      return response.status(404).json({ success: false, message: 'User not found.' })
+    }
+
+    const requesterId = request.user._id
+    const requesterBlocked = Array.isArray(request.user.blockedUsers)
+      && request.user.blockedUsers.some((id) => id.equals(targetUser._id))
+    const targetBlockedRequester = Array.isArray(targetUser.blockedUsers)
+      && targetUser.blockedUsers.some((id) => id.equals(requesterId))
+
+    if (requesterBlocked || targetBlockedRequester) {
+      return response.status(403).json({ success: false, message: 'This profile is unavailable.' })
+    }
+
+    const followers = Array.isArray(targetUser.followers) ? targetUser.followers : []
+    const following = Array.isArray(targetUser.following) ? targetUser.following : []
+    const isOwner = targetUser._id.equals(requesterId)
+    const isFollowing = followers.some((followerId) => followerId.equals(requesterId))
+    const canViewDetails = !targetUser.isPrivate || isOwner || isFollowing
+    const hasPendingFollowRequest = !isOwner && !isFollowing && targetUser.isPrivate
+      ? Boolean(await FollowRequest.exists({ sender: requesterId, recipient: targetUser._id, status: 'pending' }))
+      : false
+
+    return response.status(200).json({
+      success: true,
+      user: {
+        id: targetUser._id.toString(),
+        username: targetUser.username,
+        fullName: targetUser.fullName,
+        bio: targetUser.bio ?? '',
+        profilePicture: targetUser.profilePicture ?? '',
+        isPrivate: targetUser.isPrivate === true,
+        followerCount: followers.length,
+        followingCount: following.length,
+        isFollowing,
+        hasPendingFollowRequest,
+        canViewPosts: canViewDetails,
+      },
+    })
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to load user profile right now.' })
+  }
+}
+
+export async function getUserConnections(request, response) {
+  const { userId } = request.params
+  if (!mongoose.isValidObjectId(userId)) {
+    return response.status(400).json({ success: false, message: 'User ID is invalid.' })
+  }
+
+  const type = request.query?.type
+  if (type !== 'followers' && type !== 'following') {
+    return response.status(400).json({ success: false, message: 'type must be followers or following.' })
+  }
+
+  try {
+    const targetUser = await User.findById(userId)
+      .select(`_id isPrivate followers blockedUsers ${type}`)
+      .populate(type, 'username fullName profilePicture')
+      .lean()
 
     if (!targetUser) {
       return response.status(404).json({ success: false, message: 'User not found.' })
@@ -258,46 +317,29 @@ export async function getUserProfile(request, response) {
     }
 
     const isOwner = targetUser._id.equals(requesterId)
-    const isFollowing = targetUser.followers.some((follower) => {
-      const followerId = follower?._id ?? follower
-      return followerId.equals(requesterId)
-    })
-    const canViewDetails = !targetUser.isPrivate || isOwner || isFollowing
-    const hasPendingFollowRequest = !isOwner && !isFollowing && targetUser.isPrivate
-      ? Boolean(await FollowRequest.exists({ sender: requesterId, recipient: targetUser._id, status: 'pending' }))
-      : false
+    const isFollower = Array.isArray(targetUser.followers)
+      && targetUser.followers.some((entry) => (entry?._id ?? entry).equals(requesterId))
+    if (targetUser.isPrivate && !isOwner && !isFollower) {
+      return response.status(403).json({ success: false, message: 'This account is private.' })
+    }
 
-    const mapSafeConnection = (entry) => ({
-      id: (entry._id ?? entry).toString(),
-      username: entry.username,
-      fullName: entry.fullName,
-      profilePicture: entry.profilePicture ?? '',
-    })
+    const blockedSet = new Set((request.user.blockedUsers ?? []).map((id) => id.toString()))
+    const list = (Array.isArray(targetUser[type]) ? targetUser[type] : [])
+      .filter((entry) => entry && entry._id && !blockedSet.has(entry._id.toString()))
+      .map((entry) => ({
+        id: entry._id.toString(),
+        username: entry.username,
+        fullName: entry.fullName,
+        profilePicture: entry.profilePicture ?? '',
+      }))
 
     return response.status(200).json({
       success: true,
-      user: {
-        id: targetUser._id.toString(),
-        username: targetUser.username,
-        fullName: targetUser.fullName,
-        bio: targetUser.bio ?? '',
-        profilePicture: targetUser.profilePicture ?? '',
-        isPrivate: targetUser.isPrivate === true,
-        followerCount: targetUser.followers.length,
-        followingCount: targetUser.following.length,
-        isFollowing,
-        hasPendingFollowRequest,
-        canViewPosts: canViewDetails,
-        ...(canViewDetails
-          ? {
-            followers: targetUser.followers.map(mapSafeConnection),
-            following: targetUser.following.map(mapSafeConnection),
-          }
-          : {}),
-      },
+      type,
+      users: list,
     })
   } catch {
-    return response.status(500).json({ success: false, message: 'Unable to load user profile right now.' })
+    return response.status(500).json({ success: false, message: 'Unable to load connections right now.' })
   }
 }
 

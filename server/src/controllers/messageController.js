@@ -70,6 +70,22 @@ export async function getConversations(request, response) {
   }
 }
 
+export async function getUnreadMessageCount(request, response) {
+  try {
+    const userId = request.user._id
+    const blockedIds = Array.isArray(request.user.blockedUsers) ? request.user.blockedUsers : []
+    const filter = {
+      receiver: userId,
+      isRead: false,
+      ...(blockedIds.length ? { sender: { $nin: blockedIds } } : {}),
+    }
+    const unreadCount = await Message.countDocuments(filter)
+    return response.status(200).json({ success: true, unreadCount })
+  } catch {
+    return response.status(500).json({ success: false, message: 'Unable to load unread message count right now.' })
+  }
+}
+
 export async function createOrGetConversation(request, response) {
   const body = request.body
   if (!body || typeof body !== 'object' || Array.isArray(body)) {

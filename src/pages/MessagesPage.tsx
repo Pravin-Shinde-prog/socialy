@@ -52,6 +52,10 @@ export default function MessagesPage() {
   const joinConversation = social.joinConversation
   const leaveConversation = social.leaveConversation
   const loadConversationMessages = social.loadConversationMessages
+  const refreshConversations = social.refreshConversations
+  useEffect(() => {
+    void refreshConversations()
+  }, [refreshConversations])
   useEffect(() => {
     if (!selectedConversationId) return
     joinConversation(selectedConversationId)

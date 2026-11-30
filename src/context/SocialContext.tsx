@@ -146,7 +146,6 @@ interface NotificationsResponse {
   pagination: { page: number; limit: number; total: number; totalPages: number }
 }
 
-interface UnreadCountResponse { success: true; unreadCount: number }
 interface NotificationReadResponse { success: true; notification: ApiNotification }
 interface MarkAllReadResponse { success: true; modifiedCount: number }
 
@@ -259,6 +258,12 @@ interface UserProfileResponse {
     followers?: ApiProfileConnection[]
     following?: ApiProfileConnection[]
   }
+}
+
+interface UserConnectionsResponse {
+  success: true
+  type: 'followers' | 'following'
+  users: ApiProfileConnection[]
 }
 
 function apiConnectionToPerson(entry: ApiProfileConnection): Person {
@@ -388,6 +393,9 @@ interface SocialContextValue {
   hasMorePosts: boolean
   loadMorePosts: () => Promise<string | null>
   loadUserPosts: (userId: string) => Promise<string | null>
+  loadMoreUserPosts: (userId: string) => Promise<string | null>
+  hasMoreUserPosts: (userId: string) => boolean
+  isUserPostsLoading: (userId: string) => boolean
   explorePosts: Post[]
   exploreLoading: boolean
   exploreError: string
@@ -406,7 +414,7 @@ interface SocialContextValue {
   savedPostsLoading: boolean
   savedPostsError: string
   hasMoreSavedPosts: boolean
-  refreshSavedPosts: () => Promise<string | null>
+  refreshSavedPosts: (force?: boolean) => Promise<string | null>
   loadMoreSavedPosts: () => Promise<string | null>
   toggleLike: (postId: string) => Promise<string | null>
   isPostLiked: (postId: string) => boolean
@@ -414,6 +422,7 @@ interface SocialContextValue {
   deleteComment: (postId: string, commentId: string) => Promise<string | null>
   profiles: Person[]
   loadUserProfile: (userId: string) => Promise<string | null>
+  loadUserConnections: (userId: string, type: 'followers' | 'following') => Promise<string | null>
   followingByUser: FollowGraph
   isFollowing: (profileId: string) => boolean
   toggleFollow: (profileId: string) => Promise<string | null>
@@ -427,7 +436,7 @@ interface SocialContextValue {
   notificationsLoading: boolean
   notificationsError: string
   hasMoreNotifications: boolean
-  refreshNotifications: () => Promise<string | null>
+  refreshNotifications: (force?: boolean) => Promise<string | null>
   loadMoreNotifications: () => Promise<string | null>
   markNotificationRead: (notificationId: string) => Promise<void>
   markAllNotificationsRead: () => Promise<void>
@@ -436,6 +445,7 @@ interface SocialContextValue {
   messagesError: string
   socketConnected: boolean
   unreadMessageCount: number
+  refreshConversations: (force?: boolean) => Promise<string | null>
   startConversation: (participantId: string) => Promise<string | null>
   loadConversationMessages: (conversationId: string, page?: number) => Promise<string | null>
   joinConversation: (conversationId: string) => void
@@ -462,7 +472,7 @@ interface SocialContextValue {
   unblockUser: (profileId: string) => Promise<string | null>
   reportUser: (profileId: string, reason?: string, description?: string) => Promise<string | null>
   incomingFollowRequests: IncomingFollowRequest[]
-  refreshFollowRequests: () => Promise<string | null>
+  refreshFollowRequests: (force?: boolean) => Promise<string | null>
   hasPendingFollowRequest: (profileId: string) => boolean
   cancelFollowRequest: (profileId: string) => Promise<string | null>
   acceptFollowRequest: (requestId: string) => Promise<string | null>
@@ -489,6 +499,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const [explorePage, setExplorePage] = useState(1)
   const [hasMoreExplorePosts, setHasMoreExplorePosts] = useState(false)
   const [userPostCounts, setUserPostCounts] = useState<Record<string, number>>({})
+  const [userPostPagination, setUserPostPagination] = useState<Record<string, { page: number; hasMore: boolean; loading: boolean }>>({})
   const feedRequestPending = useRef(false)
   const exploreRequestPending = useRef(false)
   const profileRequests = useRef(new Map<string, Promise<string | null>>())
@@ -512,12 +523,28 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const [hasMoreNotifications, setHasMoreNotifications] = useState(false)
   const notificationsRequestPending = useRef(false)
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [conversationsLoaded, setConversationsLoaded] = useState(false)
+  const [serverUnreadMessageCount, setServerUnreadMessageCount] = useState(0)
   const [conversationsLoading, setConversationsLoading] = useState(false)
   const [messagesError, setMessagesError] = useState('')
   const [socketConnected, setSocketConnected] = useState(false)
   const socketRef = useRef<Socket | null>(null)
   const activeConversationIdRef = useRef<string | null>(null)
-  const [lastActiveByUser, setLastActiveByUser] = useState<Record<string, number>>(() => readStored(LAST_ACTIVE_KEY, {}))
+  const conversationsLoadedRef = useRef(false)
+  const blockedUserIdsRef = useRef<string[]>([])
+  const notificationsFetchedAtRef = useRef(0)
+  const savedFetchedAtRef = useRef(0)
+  const conversationsFetchedAtRef = useRef(0)
+  const followRequestsFetchedAtRef = useRef(0)
+  const conversationsRequestPending = useRef(false)
+  const postsRef = useRef(posts)
+  const savedPostIdsRef = useRef(savedPostIds)
+  const notificationsRef = useRef(notifications)
+  useEffect(() => { postsRef.current = posts }, [posts])
+  useEffect(() => { savedPostIdsRef.current = savedPostIds }, [savedPostIds])
+  useEffect(() => { notificationsRef.current = notifications }, [notifications])
+  useEffect(() => { blockedUserIdsRef.current = user?.blockedUsers ?? [] }, [user?.blockedUsers])
+  const [lastActiveByUser] = useState<Record<string, number>>(() => readStored(LAST_ACTIVE_KEY, {}))
   const activityAccountId = user?.id
   useEffect(() => {
     const token = getStoredAuthToken()
@@ -546,11 +573,13 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer)
   }, [])
 
-  const refreshFollowRequests = useCallback(async (): Promise<string | null> => {
+  const refreshFollowRequests = useCallback(async (force = false): Promise<string | null> => {
     const token = getStoredAuthToken()
     if (!activityAccountId || !token) return null
+    if (!force && Date.now() - followRequestsFetchedAtRef.current < 60_000) return null
     try {
       const response = await apiRequest<FollowRequestsResponse>('users/follow-requests', { token })
+      followRequestsFetchedAtRef.current = Date.now()
       setIncomingFollowRequestsState(
         response.requests.map(mapApiFollowRequest).filter((item): item is IncomingFollowRequest => Boolean(item)),
       )
@@ -597,6 +626,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       setUnreadNotificationCount(response.unreadCount)
       setNotificationsPage(response.pagination.page)
       setHasMoreNotifications(response.pagination.page < response.pagination.totalPages)
+      notificationsFetchedAtRef.current = Date.now()
       return null
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load notifications right now.'
@@ -608,10 +638,55 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
   }, [activityAccountId])
 
-  const refreshNotifications = useCallback(() => fetchNotificationsPage(1, true), [fetchNotificationsPage])
+  const refreshNotifications = useCallback((force = false) => {
+    if (!force && Date.now() - notificationsFetchedAtRef.current < 60_000) return Promise.resolve(null)
+    return fetchNotificationsPage(1, true)
+  }, [fetchNotificationsPage])
   const loadMoreNotifications = useCallback(() => (
     hasMoreNotifications ? fetchNotificationsPage(notificationsPage + 1, false) : Promise.resolve(null)
   ), [fetchNotificationsPage, hasMoreNotifications, notificationsPage])
+
+  const refreshConversations = useCallback(async (force = false): Promise<string | null> => {
+    const token = getStoredAuthToken()
+    if (!activityAccountId || !token) return null
+    if (!force && Date.now() - conversationsFetchedAtRef.current < 60_000) return null
+    if (conversationsRequestPending.current) return null
+    conversationsRequestPending.current = true
+    setConversationsLoading(true)
+    setMessagesError('')
+    try {
+      const response = await apiRequest<ConversationsResponse>('conversations', { token })
+      conversationsFetchedAtRef.current = Date.now()
+      conversationsLoadedRef.current = true
+      setConversationsLoaded(true)
+      setConversations((current) => {
+        const existingById = new Map(current.map((item) => [item.id, item]))
+        return response.conversations
+          .map((item) => {
+            const mapped = apiConversationToConversation(item, activityAccountId)
+            const existing = existingById.get(mapped.id)
+            return existing
+              ? {
+                ...mapped,
+                messages: existing.messages,
+                messagesLoaded: existing.messagesLoaded,
+                hasMoreMessages: existing.hasMoreMessages,
+                messagesPage: existing.messagesPage,
+              }
+              : mapped
+          })
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      })
+      return null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load conversations right now.'
+      setMessagesError(message)
+      return message
+    } finally {
+      conversationsRequestPending.current = false
+      setConversationsLoading(false)
+    }
+  }, [activityAccountId])
 
   useEffect(() => {
     const token = getStoredAuthToken()
@@ -636,57 +711,18 @@ export function SocialProvider({ children }: { children: ReactNode }) {
         setUnreadNotificationCount(response.unreadCount)
         setNotificationsPage(response.pagination.page)
         setHasMoreNotifications(response.pagination.page < response.pagination.totalPages)
+        notificationsFetchedAtRef.current = Date.now()
         setNotificationsError('')
       })
       .catch((error: unknown) => {
         if (active) setNotificationsError(error instanceof Error ? error.message : 'Unable to load notifications right now.')
       })
 
-    void apiRequest<UnreadCountResponse>('notifications/unread-count', { token })
+    void apiRequest<{ success: true; unreadCount: number }>('messages/unread-count', { token })
       .then((response) => {
-        if (active) setUnreadNotificationCount(response.unreadCount)
+        if (active) setServerUnreadMessageCount(response.unreadCount)
       })
-      .catch(() => { /* Unread count is also synced by notifications fetch. */ })
-
-    void apiRequest<ConversationsResponse>('conversations', { token })
-      .then((response) => {
-        if (!active) return
-        setConversations(
-          response.conversations
-            .map((item) => apiConversationToConversation(item, activityAccountId))
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-        )
-        setMessagesError('')
-      })
-      .catch((error: unknown) => {
-        if (active) setMessagesError(error instanceof Error ? error.message : 'Unable to load conversations right now.')
-      })
-      .finally(() => {
-        if (active) setConversationsLoading(false)
-      })
-
-    void apiRequest<PostsResponse>('posts/saved?page=1&limit=20', { token })
-      .then((response) => {
-        if (!active) return
-        const mapped = response.posts.map(apiPostToPost)
-        setPosts((current) => mergePosts(current, mapped))
-        setSavedPostIds([...new Set(mapped.map((post) => post.id))])
-        setSavedPostsPage(response.pagination.page)
-        setHasMoreSavedPosts(response.pagination.page < response.pagination.totalPages)
-        setSavedPostsError('')
-      })
-      .catch((error: unknown) => {
-        if (active) setSavedPostsError(error instanceof Error ? error.message : 'Unable to load saved posts right now.')
-      })
-
-    void apiRequest<FollowRequestsResponse>('users/follow-requests', { token })
-      .then((response) => {
-        if (!active) return
-        setIncomingFollowRequestsState(
-          response.requests.map(mapApiFollowRequest).filter((item): item is IncomingFollowRequest => Boolean(item)),
-        )
-      })
-      .catch(() => { /* Follow requests are refreshed when opening Notifications. */ })
+      .catch(() => { /* Best effort initial badge count. */ })
 
     return () => { active = false }
   }, [activityAccountId])
@@ -743,6 +779,14 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       })
 
       if (!foundConversation) {
+        if (!conversationsLoadedRef.current) {
+          const isIncomingForOther = incoming.senderId !== activityAccountId
+          const isSenderBlocked = blockedUserIdsRef.current.includes(incoming.senderId)
+          if (isIncomingForOther && !isSenderBlocked) {
+            setServerUnreadMessageCount((count) => count + 1)
+          }
+          return
+        }
         void apiRequest<ConversationsResponse>('conversations', { token })
           .then((response) => {
             setConversations((current) => {
@@ -819,11 +863,10 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   }, [activityAccountId])
   useEffect(() => {
     if (!activityAccountId) return
-    const refresh = () => setLastActiveByUser((current) => {
-      const next = { ...current, [activityAccountId]: Date.now() }
-      writeStored(LAST_ACTIVE_KEY, next)
-      return next
-    })
+    const refresh = () => {
+      const current = readStored<Record<string, number>>(LAST_ACTIVE_KEY, {})
+      writeStored(LAST_ACTIVE_KEY, { ...current, [activityAccountId]: Date.now() })
+    }
     refresh()
     const timer = window.setInterval(refresh, 60_000)
     return () => window.clearInterval(timer)
@@ -858,9 +901,9 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     return map
   }, [profileDetailsById, user])
   const blockedUserIds = useMemo(() => user?.blockedUsers ?? [], [user?.blockedUsers])
-  const isBlocked = (profileId: string) => Boolean(user && blockedUserIds.includes(profileId))
+  const isBlocked = useCallback((profileId: string) => Boolean(user && blockedUserIds.includes(profileId)), [blockedUserIds, user])
   const blockedUsernames = useMemo(() => new Set(profiles.filter((profile) => blockedUserIds.includes(profile.id)).map((profile) => profile.username.toLowerCase())), [profiles, blockedUserIds])
-  const preferences: UserPreferences = user
+  const preferences: UserPreferences = useMemo(() => user
     ? {
       privateAccount: user.isPrivate,
       whoCanMessage: user.whoCanMessage,
@@ -870,19 +913,19 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       notifyFollows: user.notifyFollows,
       theme: user.theme,
     }
-    : DEFAULT_PREFERENCES
-  const isPrivateAccount = (profileId: string) => {
+    : DEFAULT_PREFERENCES, [user])
+  const isPrivateAccount = useCallback((profileId: string) => {
     if (user && profileId === user.id) return user.isPrivate
     return profileDetailsById[profileId]?.isPrivate ?? byId.get(profileId)?.isPrivate ?? false
-  }
+  }, [byId, profileDetailsById, user])
   useEffect(() => { document.documentElement.dataset.theme = preferences.theme }, [preferences.theme])
-  const isFollowing = (profileId: string) => Boolean(user && followingByUser[user.id]?.includes(profileId))
-  const isActivityVisible = (profileId: string) => {
+  const isFollowing = useCallback((profileId: string) => Boolean(user && followingByUser[user.id]?.includes(profileId)), [followingByUser, user])
+  const isActivityVisible = useCallback((profileId: string) => {
     if (!user || profileId === user.id || !byId.has(profileId)) return false
     if (Date.now() - (lastActiveByUser[profileId] ?? 0) > 5 * 60_000) return false
     return (followingByUser[user.id] ?? []).includes(profileId)
-  }
-  const loadMorePosts = async (): Promise<string | null> => {
+  }, [byId, followingByUser, lastActiveByUser, user])
+  const loadMorePosts = useCallback(async (): Promise<string | null> => {
     if (!user || !hasMorePosts || feedRequestPending.current) return null
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -904,33 +947,63 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       feedRequestPending.current = false
       setPostsLoading(false)
     }
-  }
-  const loadUserPosts = useCallback((userId: string): Promise<string | null> => {
-    const existing = profileRequests.current.get(userId)
+  }, [feedPage, hasMorePosts, user])
+  const fetchUserPostsPage = useCallback(async (userId: string, page: number, replace: boolean): Promise<string | null> => {
+    if (!mongoIdPattern.test(userId)) return null
+    const requestKey = `${userId}:${page}`
+    const existing = profileRequests.current.get(requestKey)
     if (existing) return existing
     const request = (async (): Promise<string | null> => {
-      if (!mongoIdPattern.test(userId)) return null
       const token = getStoredAuthToken()
       if (!token) return 'Your session has expired. Please log in again.'
+      setUserPostPagination((current) => ({
+        ...current,
+        [userId]: {
+          page: current[userId]?.page ?? 1,
+          hasMore: current[userId]?.hasMore ?? false,
+          loading: true,
+        },
+      }))
       try {
-        const first = await apiRequest<PostsResponse>(`posts/user/${encodeURIComponent(userId)}?page=1&limit=100`, { token })
-        const loaded = [...first.posts]
-        for (let page = 2; page <= first.pagination.totalPages; page += 1) {
-          const response = await apiRequest<PostsResponse>(`posts/user/${encodeURIComponent(userId)}?page=${page}&limit=100`, { token })
-          loaded.push(...response.posts)
-        }
-        const mapped = loaded.map(apiPostToPost)
-        setPosts((current) => mergePosts(current.filter((post) => post.user.id !== userId), mapped))
-        setUserPostCounts((current) => ({ ...current, [userId]: first.pagination.total }))
+        const response = await apiRequest<PostsResponse>(`posts/user/${encodeURIComponent(userId)}?page=${page}&limit=12`, { token })
+        const mapped = response.posts.map(apiPostToPost)
+        setPosts((current) => (replace
+          ? mergePosts(current.filter((post) => post.user.id !== userId), mapped)
+          : mergePosts(current, mapped)))
+        setUserPostCounts((current) => ({ ...current, [userId]: response.pagination.total }))
+        setUserPostPagination((current) => ({
+          ...current,
+          [userId]: {
+            page: response.pagination.page,
+            hasMore: response.pagination.page < response.pagination.totalPages,
+            loading: false,
+          },
+        }))
         return null
       } catch (error) {
+        setUserPostPagination((current) => ({
+          ...current,
+          [userId]: {
+            page: current[userId]?.page ?? 1,
+            hasMore: current[userId]?.hasMore ?? false,
+            loading: false,
+          },
+        }))
         return error instanceof Error ? error.message : 'Unable to load this profile’s posts right now.'
       }
     })()
-    profileRequests.current.set(userId, request)
-    void request.finally(() => { profileRequests.current.delete(userId) })
+    profileRequests.current.set(requestKey, request)
+    void request.finally(() => { profileRequests.current.delete(requestKey) })
     return request
   }, [])
+  const loadUserPosts = useCallback((userId: string) => fetchUserPostsPage(userId, 1, true), [fetchUserPostsPage])
+  const loadMoreUserPosts = useCallback((userId: string) => {
+    const info = userPostPagination[userId]
+    if (!info?.hasMore || info.loading) return Promise.resolve(null)
+    return fetchUserPostsPage(userId, info.page + 1, false)
+  }, [fetchUserPostsPage, userPostPagination])
+  const hasMoreUserPosts = useCallback((userId: string) => Boolean(userPostPagination[userId]?.hasMore), [userPostPagination])
+  const isUserPostsLoading = useCallback((userId: string) => Boolean(userPostPagination[userId]?.loading), [userPostPagination])
   const fetchExplorePage = useCallback(async (page: number, replace: boolean): Promise<string | null> => {
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -986,7 +1059,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
           followers: response.user.followers?.map(apiConnectionToPerson),
           following: response.user.following?.map(apiConnectionToPerson),
         }
-        setProfileDetailsById((current) => ({ ...current, [userId]: detail }))
+        setProfileDetailsById((current) => {
+          const prev = current[userId]
+          return {
+            ...current,
+            [userId]: {
+              ...detail,
+              followers: detail.followers ?? prev?.followers,
+              following: detail.following ?? prev?.following,
+            },
+          }
+        })
         setOutgoingRequestIds((current) => (
           detail.hasPendingFollowRequest
             ? [...new Set([...current, userId])]
@@ -1001,8 +1084,45 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     void request.finally(() => { profileDetailsRequests.current.delete(userId) })
     return request
   }, [])
-  const updatePosts = (updater: (current: Post[]) => Post[]) => setPosts((current) => uniquePosts(updater(current)))
-  const addPost = async (details: { caption: string; imageUrl: string }): Promise<string | null> => {
+  const loadUserConnections = useCallback(async (userId: string, type: 'followers' | 'following'): Promise<string | null> => {
+    if (!mongoIdPattern.test(userId)) return null
+    const token = getStoredAuthToken()
+    if (!token) return 'Your session has expired. Please log in again.'
+    try {
+      const response = await apiRequest<UserConnectionsResponse>(`users/${encodeURIComponent(userId)}/connections?type=${type}`, { token })
+      const mapped = response.users.map(apiConnectionToPerson)
+      setProfileDetailsById((current) => {
+        const existing = current[userId]
+        const fallback = byId.get(userId)
+        const base: RemoteUserProfile = existing ?? {
+          id: userId,
+          username: fallback?.username ?? 'user',
+          fullName: fallback?.name ?? 'Socialy user',
+          bio: fallback?.bio ?? '',
+          profilePicture: fallback?.avatar ?? '',
+          isPrivate: Boolean(fallback?.isPrivate),
+          followerCount: type === 'followers' ? mapped.length : 0,
+          followingCount: type === 'following' ? mapped.length : 0,
+          isFollowing: false,
+          hasPendingFollowRequest: false,
+          canViewPosts: true,
+        }
+        return {
+          ...current,
+          [userId]: {
+            ...base,
+            [type]: mapped,
+            ...(type === 'followers' ? { followerCount: mapped.length } : { followingCount: mapped.length }),
+          },
+        }
+      })
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Unable to load connections right now.'
+    }
+  }, [byId])
+  const updatePosts = useCallback((updater: (current: Post[]) => Post[]) => setPosts((current) => uniquePosts(updater(current))), [])
+  const addPost = useCallback(async (details: { caption: string; imageUrl: string }): Promise<string | null> => {
     if (!user) return 'You need to be logged in to create a post.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1023,11 +1143,11 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete('create-post')
     }
-  }
-  const canManagePost = (postId: string) => Boolean(user && posts.some((post) => post.id === postId && post.user.id === user.id))
-  const editPost = async (postId: string, details: { caption: string; imageUrl: string }): Promise<string | null> => {
+  }, [user])
+  const canManagePost = useCallback((postId: string) => Boolean(user && posts.some((post) => post.id === postId && post.user.id === user.id)), [posts, user])
+  const editPost = useCallback(async (postId: string, details: { caption: string; imageUrl: string }): Promise<string | null> => {
     if (!user) return 'You need to be logged in to edit posts.'
-    if (!canManagePost(postId)) return 'You can edit only your own posts.'
+    if (!postsRef.current.some((post) => post.id === postId && post.user.id === user.id)) return 'You can edit only your own posts.'
     if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1048,10 +1168,10 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
-  const deletePost = async (postId: string): Promise<string | null> => {
+  }, [user])
+  const deletePost = useCallback(async (postId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to delete posts.'
-    if (!canManagePost(postId)) return 'You can delete only your own posts.'
+    if (!postsRef.current.some((post) => post.id === postId && post.user.id === user.id)) return 'You can delete only your own posts.'
     if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1071,7 +1191,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
+  }, [user])
   const fetchSavedPostsPage = useCallback(async (page: number, replace: boolean): Promise<string | null> => {
     const token = getStoredAuthToken()
     if (!activityAccountId || !token) return null
@@ -1089,6 +1209,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       })
       setSavedPostsPage(response.pagination.page)
       setHasMoreSavedPosts(response.pagination.page < response.pagination.totalPages)
+      savedFetchedAtRef.current = Date.now()
       return null
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load saved posts right now.'
@@ -1100,20 +1221,23 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
   }, [activityAccountId])
 
-  const refreshSavedPosts = useCallback(() => fetchSavedPostsPage(1, true), [fetchSavedPostsPage])
+  const refreshSavedPosts = useCallback((force = false) => {
+    if (!force && Date.now() - savedFetchedAtRef.current < 60_000) return Promise.resolve(null)
+    return fetchSavedPostsPage(1, true)
+  }, [fetchSavedPostsPage])
   const loadMoreSavedPosts = useCallback(() => (
     hasMoreSavedPosts ? fetchSavedPostsPage(savedPostsPage + 1, false) : Promise.resolve(null)
   ), [fetchSavedPostsPage, hasMoreSavedPosts, savedPostsPage])
 
-  const isPostSaved = (postId: string) => Boolean(user && savedPostIds.includes(postId))
-  const toggleSavedPost = async (postId: string): Promise<string | null> => {
+  const isPostSaved = useCallback((postId: string) => Boolean(user && savedPostIds.includes(postId)), [savedPostIds, user])
+  const toggleSavedPost = useCallback(async (postId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to save posts.'
     if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
     const actionKey = `save:${postId}`
     if (pendingPostActions.current.has(actionKey)) return null
-    const alreadySaved = savedPostIds.includes(postId)
+    const alreadySaved = savedPostIdsRef.current.includes(postId)
     pendingPostActions.current.add(actionKey)
     try {
       const response = await apiRequest<SaveMutationResponse>(`posts/${encodeURIComponent(postId)}/save`, {
@@ -1131,8 +1255,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
-  const isPostLiked = (postId: string) => Boolean(user && posts.find((post) => post.id === postId)?.likedBy?.includes(user.id))
+  }, [user])
+  const isPostLiked = useCallback((postId: string) => Boolean(user && posts.find((post) => post.id === postId)?.likedBy?.includes(user.id)), [posts, user])
   const loadUserStories = useCallback(async (userId: string): Promise<string | null> => {
     if (!mongoIdPattern.test(userId)) return null
     const token = getStoredAuthToken()
@@ -1151,7 +1275,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const addStory = async (imageUrl: string): Promise<string | null> => {
+  const addStory = useCallback(async (imageUrl: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to create a story.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1171,9 +1295,9 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete('create-story')
     }
-  }
+  }, [user])
 
-  const deleteStory = async (storyId: string): Promise<string | null> => {
+  const deleteStory = useCallback(async (storyId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to delete a story.'
     if (!mongoIdPattern.test(storyId)) return 'This story is not available on the backend.'
     const token = getStoredAuthToken()
@@ -1190,9 +1314,9 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
+  }, [user])
 
-  const markStoryViewed = async (storyId: string): Promise<void> => {
+  const markStoryViewed = useCallback(async (storyId: string): Promise<void> => {
     if (!user || !mongoIdPattern.test(storyId)) return
     const token = getStoredAuthToken()
     if (!token) return
@@ -1222,10 +1346,10 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
+  }, [stories, user])
 
-  const isStoryViewed = (storyId: string) => Boolean(stories.find((story) => story.id === storyId)?.viewedByMe)
-  const visibleStories = stories.filter((story) => !blockedUserIds.includes(story.userId))
+  const isStoryViewed = useCallback((storyId: string) => Boolean(stories.find((story) => story.id === storyId)?.viewedByMe), [stories])
+  const visibleStories = useMemo(() => stories.filter((story) => !blockedUserIds.includes(story.userId)), [blockedUserIds, stories])
   const displayPosts = useMemo(() => posts.filter((post) => !blockedUserIds.includes(post.user.id)).map((post) => ({
     ...post,
     user: byId.get(post.user.id) ?? post.user,
@@ -1244,7 +1368,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     const byPostId = new Map(displayPosts.map((post) => [post.id, post]))
     return savedPostIds.map((id) => byPostId.get(id)).filter((post): post is Post => Boolean(post))
   }, [displayPosts, savedPostIds, user])
-  const blockUser = async (profileId: string): Promise<string | null> => {
+  const blockUser = useCallback(async (profileId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to block users.'
     if (profileId === user.id) return 'You cannot block yourself.'
     if (!mongoIdPattern.test(profileId)) return 'This profile cannot be blocked through the backend.'
@@ -1257,8 +1381,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     })
     void refreshStories()
     return null
-  }
-  const unblockUser = async (profileId: string): Promise<string | null> => {
+  }, [changeBlock, refreshStories, user])
+  const unblockUser = useCallback(async (profileId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to unblock users.'
     if (profileId === user.id) return 'You cannot unblock yourself.'
     if (!mongoIdPattern.test(profileId)) return 'This profile cannot be unblocked through the backend.'
@@ -1267,8 +1391,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     void loadUserProfile(profileId)
     void refreshStories()
     return null
-  }
-  const reportUser = async (profileId: string, reason = 'Inappropriate behavior', description = ''): Promise<string | null> => {
+  }, [changeBlock, loadUserProfile, refreshStories, user])
+  const reportUser = useCallback(async (profileId: string, reason = 'Inappropriate behavior', description = ''): Promise<string | null> => {
     if (!user) return 'You need to be logged in to report users.'
     if (profileId === user.id) return 'You cannot report yourself.'
     if (!mongoIdPattern.test(profileId)) return 'This user cannot be reported through the backend.'
@@ -1284,12 +1408,12 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to submit report right now.'
     }
-  }
-  const hasPendingFollowRequest = (profileId: string) => Boolean(
+  }, [user])
+  const hasPendingFollowRequest = useCallback((profileId: string) => Boolean(
     user && (outgoingRequestIds.includes(profileId) || profileDetailsById[profileId]?.hasPendingFollowRequest),
-  )
+  ), [outgoingRequestIds, profileDetailsById, user])
 
-  const sendFollowRequest = async (profileId: string): Promise<string | null> => {
+  const sendFollowRequest = useCallback(async (profileId: string): Promise<string | null> => {
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
     try {
@@ -1305,9 +1429,9 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to send follow request right now.'
     }
-  }
+  }, [])
 
-  const cancelFollowRequest = async (profileId: string): Promise<string | null> => {
+  const cancelFollowRequest = useCallback(async (profileId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to cancel follow requests.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1324,9 +1448,22 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to cancel follow request right now.'
     }
-  }
+  }, [user])
 
-  const acceptFollowRequest = async (requestId: string): Promise<string | null> => {
+  const clearFollowRequestNotification = useCallback((recipientId: string, requesterId: string) => {
+    const eventKey = `follow_request:${recipientId}:${requesterId}`
+    const hadUnread = notificationsRef.current.some(
+      (notification) => notification.eventKey === eventKey && !notification.read,
+    )
+    setNotifications((current) => current.filter(
+      (notification) => notification.eventKey !== eventKey,
+    ))
+    if (hadUnread) {
+      setUnreadNotificationCount((count) => Math.max(0, count - 1))
+    }
+  }, [])
+
+  const acceptFollowRequest = useCallback(async (requestId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to accept follow requests.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1338,19 +1475,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       const accepted = incomingFollowRequestsState.find((item) => item.id === requestId)
       setIncomingFollowRequestsState((current) => current.filter((item) => item.id !== requestId))
       if (accepted) {
-        setNotifications((current) => current.filter(
-          (notification) => notification.eventKey !== `follow_request:${user.id}:${accepted.requesterId}`,
-        ))
+        clearFollowRequestNotification(user.id, accepted.requesterId)
       }
       await refreshMe()
-      void refreshNotifications()
+      void refreshNotifications(true)
       return null
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to accept follow request right now.'
     }
-  }
+  }, [clearFollowRequestNotification, incomingFollowRequestsState, refreshMe, refreshNotifications, user])
 
-  const rejectFollowRequest = async (requestId: string): Promise<string | null> => {
+  const rejectFollowRequest = useCallback(async (requestId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to reject follow requests.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1362,20 +1497,18 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       const rejected = incomingFollowRequestsState.find((item) => item.id === requestId)
       setIncomingFollowRequestsState((current) => current.filter((item) => item.id !== requestId))
       if (rejected) {
-        setNotifications((current) => current.filter(
-          (notification) => notification.eventKey !== `follow_request:${user.id}:${rejected.requesterId}`,
-        ))
+        clearFollowRequestNotification(user.id, rejected.requesterId)
       }
-      void refreshNotifications()
+      void refreshNotifications(true)
       return null
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to reject follow request right now.'
     }
-  }
-  const toggleLike = async (postId: string): Promise<string | null> => {
+  }, [clearFollowRequestNotification, incomingFollowRequestsState, refreshNotifications, user])
+  const toggleLike = useCallback(async (postId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to like posts.'
     if (!mongoIdPattern.test(postId)) return 'This post is not available on the backend.'
-    const post = posts.find((item) => item.id === postId)
+    const post = postsRef.current.find((item) => item.id === postId)
     if (!post) return 'This post is no longer available.'
     const actionKey = `like:${postId}`
     if (pendingPostActions.current.has(actionKey)) return null
@@ -1397,8 +1530,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
-  const addComment = async (postId: string, text: string): Promise<string | null> => {
+  }, [user])
+  const addComment = useCallback(async (postId: string, text: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to comment.'
     if (!text.trim()) return 'Comment cannot be empty.'
     if (text.trim().length > 1000) return 'Comment cannot exceed 1000 characters.'
@@ -1420,10 +1553,10 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
-  const deleteComment = async (postId: string, commentId: string): Promise<string | null> => {
+  }, [user])
+  const deleteComment = useCallback(async (postId: string, commentId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to delete comments.'
-    const post = posts.find((item) => item.id === postId)
+    const post = postsRef.current.find((item) => item.id === postId)
     const comment = post?.comments.find((item) => item.id === commentId)
     if (!comment) return 'This comment is no longer available.'
     if (comment.authorId !== user.id) return 'You can delete only your own comments.'
@@ -1441,7 +1574,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
+  }, [user])
   const visibleNotifications = useMemo(
     () => notifications.filter((notification) => !blockedUserIds.includes(notification.actorId)),
     [notifications, blockedUserIds],
@@ -1450,7 +1583,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     () => incomingFollowRequestsState.filter((request) => !blockedUserIds.includes(request.requesterId)),
     [blockedUserIds, incomingFollowRequestsState],
   )
-  const updatePreferences = async (updates: Partial<UserPreferences>): Promise<string | null> => {
+  const updatePreferences = useCallback(async (updates: Partial<UserPreferences>): Promise<string | null> => {
     if (!user) return 'You need to be logged in to update preferences.'
     const token = getStoredAuthToken()
     if (!token) return 'Your session has expired. Please log in again.'
@@ -1465,23 +1598,23 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       return error instanceof Error ? error.message : 'Unable to update preferences right now.'
     }
-  }
+  }, [refreshMe, user])
   const canMessage = useCallback((profileId: string) => {
     if (!user || profileId === user.id) return false
     if (blockedUserIds.includes(profileId)) return false
     return true
   }, [blockedUserIds, user])
-  const canViewProfilePosts = (profileId: string) => {
+  const canViewProfilePosts = useCallback((profileId: string) => {
     if (!user || profileId === user.id || profileId === 'you') return true
     if (isBlocked(profileId)) return false
     const detail = profileDetailsById[profileId]
     if (detail) return detail.canViewPosts
     if (!isPrivateAccount(profileId)) return true
     return user.following.includes(profileId)
-  }
-  const markNotificationRead = async (notificationId: string): Promise<void> => {
+  }, [isBlocked, isPrivateAccount, profileDetailsById, user])
+  const markNotificationRead = useCallback(async (notificationId: string): Promise<void> => {
     if (!user || !mongoIdPattern.test(notificationId)) return
-    const target = notifications.find((item) => item.id === notificationId)
+    const target = notificationsRef.current.find((item) => item.id === notificationId)
     if (!target || target.read) return
     const token = getStoredAuthToken()
     if (!token) return
@@ -1500,8 +1633,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete(actionKey)
     }
-  }
-  const markAllNotificationsRead = async (): Promise<void> => {
+  }, [refreshNotifications, user])
+  const markAllNotificationsRead = useCallback(async (): Promise<void> => {
     if (!user || unreadNotificationCount === 0) return
     const token = getStoredAuthToken()
     if (!token) return
@@ -1516,12 +1649,14 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     } finally {
       pendingPostActions.current.delete('read-all-notifs')
     }
-  }
+  }, [refreshNotifications, unreadNotificationCount, user])
   const visibleConversations = useMemo(
     () => conversations.filter((conversation) => !blockedUserIds.includes(conversation.participantId)),
     [conversations, blockedUserIds],
   )
-  const unreadMessageCount = visibleConversations.reduce((total, conversation) => total + conversation.unreadCount, 0)
+  const unreadMessageCount = conversationsLoaded
+    ? visibleConversations.reduce((total, conversation) => total + conversation.unreadCount, 0)
+    : serverUnreadMessageCount
 
   const startConversation = useCallback(async (participantId: string): Promise<string | null> => {
     if (!user || !canMessage(participantId) || !mongoIdPattern.test(participantId)) return null
@@ -1680,8 +1815,8 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       unreadIncoming.map((message) => apiRequest<MessageReadResponse>(`messages/${encodeURIComponent(message.id)}/read`, { method: 'PATCH', token }).catch(() => null)),
     )
   }, [conversations, user])
-  const isFollowActionPending = (profileId: string) => pendingFollowList.includes(profileId)
-  const toggleFollow = async (profileId: string): Promise<string | null> => {
+  const isFollowActionPending = useCallback((profileId: string) => pendingFollowList.includes(profileId), [pendingFollowList])
+  const toggleFollow = useCallback(async (profileId: string): Promise<string | null> => {
     if (!user) return 'You need to be logged in to follow users.'
     if (profileId === user.id) return 'You cannot follow yourself.'
     if (isBlocked(profileId)) return 'This follow action is unavailable while this account is blocked.'
@@ -1711,32 +1846,49 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       pendingFollowIds.current.delete(profileId)
       setPendingFollowList((current) => current.filter((id) => id !== profileId))
     }
-  }
-  const followersOf = (profileId: string) => {
+  }, [cancelFollowRequest, changeFollow, hasPendingFollowRequest, isBlocked, isPrivateAccount, loadUserProfile, refreshStories, sendFollowRequest, user])
+  const followersOf = useCallback((profileId: string) => {
+    const loaded = profileDetailsById[profileId]?.followers
+    if (loaded) return loaded.filter((person) => !blockedUserIds.includes(person.id))
     if (profileId === user?.id) {
       return [...new Set(user.followers)]
         .filter((followerId) => !blockedUserIds.includes(followerId))
         .map((followerId) => byId.get(followerId))
         .filter((profile): profile is Person => Boolean(profile))
     }
-    return (profileDetailsById[profileId]?.followers ?? []).filter((person) => !blockedUserIds.includes(person.id))
-  }
-  const followingFor = (profileId: string) => {
+    return []
+  }, [blockedUserIds, byId, profileDetailsById, user])
+  const followingFor = useCallback((profileId: string) => {
+    const loaded = profileDetailsById[profileId]?.following
+    if (loaded) return loaded.filter((person) => !blockedUserIds.includes(person.id))
     if (profileId === user?.id) {
       return [...new Set(user.following)]
         .filter((followingId) => !blockedUserIds.includes(followingId))
         .map((followingId) => byId.get(followingId))
         .filter((profile): profile is Person => Boolean(profile))
     }
-    return (profileDetailsById[profileId]?.following ?? []).filter((person) => !blockedUserIds.includes(person.id))
-  }
-  const value: SocialContextValue = {
+    return []
+  }, [blockedUserIds, byId, profileDetailsById, user])
+  const followerCount = useCallback((profileId: string) => (
+    user && profileId === user.id
+      ? user.followers.length
+      : profileDetailsById[profileId]?.followerCount ?? 0
+  ), [profileDetailsById, user])
+  const followingCount = useCallback((profileId: string) => (
+    user && profileId === user.id
+      ? user.following.length
+      : profileDetailsById[profileId]?.followingCount ?? 0
+  ), [profileDetailsById, user])
+  const value: SocialContextValue = useMemo(() => ({
     posts: displayPosts,
     postsLoading,
     postsError,
     hasMorePosts,
     loadMorePosts,
     loadUserPosts,
+    loadMoreUserPosts,
+    hasMoreUserPosts,
+    isUserPostsLoading,
     explorePosts,
     exploreLoading,
     exploreError,
@@ -1763,18 +1915,15 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     deleteComment,
     profiles,
     loadUserProfile,
+    loadUserConnections,
     followingByUser,
     isFollowing,
     toggleFollow,
     isFollowActionPending,
     followersOf,
     followingFor,
-    followerCount: (profileId) => user && profileId === user.id
-      ? user.followers.length
-      : profileDetailsById[profileId]?.followerCount ?? 0,
-    followingCount: (profileId) => user && profileId === user.id
-      ? user.following.length
-      : profileDetailsById[profileId]?.followingCount ?? 0,
+    followerCount,
+    followingCount,
     notifications: visibleNotifications,
     unreadNotificationCount,
     notificationsLoading,
@@ -1789,6 +1938,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     messagesError,
     socketConnected,
     unreadMessageCount,
+    refreshConversations,
     startConversation,
     loadConversationMessages,
     joinConversation,
@@ -1821,7 +1971,99 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     acceptFollowRequest,
     rejectFollowRequest,
     isActivityVisible,
-  }
+  }), [
+    acceptFollowRequest,
+    addComment,
+    addPost,
+    addStory,
+    blockUser,
+    blockedUserIds,
+    canManagePost,
+    canMessage,
+    canViewProfilePosts,
+    cancelFollowRequest,
+    conversationsLoading,
+    deleteComment,
+    deletePost,
+    deleteStory,
+    displayPosts,
+    editPost,
+    exploreError,
+    exploreLoading,
+    explorePosts,
+    followerCount,
+    followersOf,
+    followingByUser,
+    followingCount,
+    followingFor,
+    hasMoreExplorePosts,
+    hasMoreNotifications,
+    hasMorePosts,
+    hasMoreSavedPosts,
+    hasMoreUserPosts,
+    hasPendingFollowRequest,
+    incomingFollowRequests,
+    isActivityVisible,
+    isBlocked,
+    isFollowActionPending,
+    isFollowing,
+    isPostLiked,
+    isPostSaved,
+    isStoryViewed,
+    isUserPostsLoading,
+    joinConversation,
+    leaveConversation,
+    loadConversationMessages,
+    loadExplorePosts,
+    loadMoreExplorePosts,
+    loadMoreNotifications,
+    loadMorePosts,
+    loadMoreSavedPosts,
+    loadMoreUserPosts,
+    loadUserConnections,
+    loadUserPosts,
+    loadUserProfile,
+    loadUserStories,
+    markAllNotificationsRead,
+    markConversationRead,
+    markMessageRead,
+    markNotificationRead,
+    markStoryViewed,
+    messagesError,
+    notificationsError,
+    notificationsLoading,
+    postsError,
+    postsLoading,
+    preferences,
+    profiles,
+    refreshConversations,
+    refreshFollowRequests,
+    refreshNotifications,
+    refreshSavedPosts,
+    refreshStories,
+    rejectFollowRequest,
+    reportUser,
+    savedPosts,
+    savedPostsError,
+    savedPostsLoading,
+    sendMessage,
+    socketConnected,
+    startConversation,
+    storiesError,
+    storiesLoading,
+    toggleFollow,
+    toggleLike,
+    toggleSavedPost,
+    unblockUser,
+    unreadMessageCount,
+    unreadNotificationCount,
+    updatePosts,
+    updatePreferences,
+    userPostCounts,
+    visibleConversations,
+    visibleNotifications,
+    visibleStories,
+  ])
   return <SocialContext.Provider value={value}>{children}</SocialContext.Provider>
 }
 

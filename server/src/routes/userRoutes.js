@@ -13,6 +13,7 @@ import {
   changeMyPassword,
   deleteMyAccount,
   getMyPreferences,
+  getUserConnections,
   getUserProfile,
   reportUser,
   searchUsers,
@@ -20,20 +21,21 @@ import {
   updateMe,
   updateMyPreferences,
 } from '../controllers/userController.js'
-import { authMiddleware } from '../middleware/authMiddleware.js'
+import { authFullUserMiddleware, authMiddleware } from '../middleware/authMiddleware.js'
 
 const userRoutes = Router()
 
-userRoutes.patch('/me', authMiddleware, updateMe)
+userRoutes.patch('/me', authFullUserMiddleware, updateMe)
 userRoutes.delete('/me', authMiddleware, deleteMyAccount)
-userRoutes.get('/me/preferences', authMiddleware, getMyPreferences)
-userRoutes.patch('/me/preferences', authMiddleware, updateMyPreferences)
+userRoutes.get('/me/preferences', authFullUserMiddleware, getMyPreferences)
+userRoutes.patch('/me/preferences', authFullUserMiddleware, updateMyPreferences)
 userRoutes.patch('/me/password', authMiddleware, changeMyPassword)
 userRoutes.get('/search', authMiddleware, searchUsers)
 userRoutes.get('/follow-requests', authMiddleware, getIncomingFollowRequests)
 userRoutes.patch('/follow-requests/:requestId/accept', authMiddleware, acceptFollowRequest)
 userRoutes.patch('/follow-requests/:requestId/reject', authMiddleware, rejectFollowRequest)
 userRoutes.get('/:userId', authMiddleware, getUserProfile)
+userRoutes.get('/:userId/connections', authMiddleware, getUserConnections)
 userRoutes.post('/:userId/follow', authMiddleware, followUser)
 userRoutes.delete('/:userId/follow', authMiddleware, unfollowUser)
 userRoutes.post('/:userId/follow-request', authMiddleware, sendFollowRequest)

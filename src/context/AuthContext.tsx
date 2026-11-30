@@ -285,8 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           body: { email: email.trim(), password },
         })
         if (!persistToken(response.token, remember)) return 'Browser storage is unavailable. Could not preserve this login.'
-        const profile = await apiRequest<MeResponse>('auth/me', { token: response.token }).catch(() => null)
-        const authenticatedUser = normalizeUser(profile?.user ?? response.user)
+        const authenticatedUser = normalizeUser(response.user)
         setAccounts((current) => mergeAccount(current, authenticatedUser))
         setUser(authenticatedUser)
         setSessionError('')
@@ -306,8 +305,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const response = await apiRequest<AuthResponse>('auth/register', { method: 'POST', body: normalizedDetails })
         if (!persistToken(response.token, true)) return 'Your account was created, but this browser could not save the session. Please log in.'
-        const profile = await apiRequest<MeResponse>('auth/me', { token: response.token }).catch(() => null)
-        const authenticatedUser = normalizeUser(profile?.user ?? response.user)
+        const authenticatedUser = normalizeUser(response.user)
         setAccounts((current) => mergeAccount(current, authenticatedUser))
         setUser(authenticatedUser)
         setSessionError('')
