@@ -211,7 +211,22 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  background: var(--bg-canvas);
+  background-color: #F7F4FC;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160' fill='none'%3E%3Cpath d='M28 18 L30 24 L36 26 L30 28 L28 34 L26 28 L20 26 L26 24 Z' fill='%237C3AED' fill-opacity='0.075'/%3E%3Cpath d='M104 22 H126 A6 6 0 0 1 132 28 V40 A6 6 0 0 1 126 46 H114 L108 51 V46 H104 A6 6 0 0 1 98 40 V28 A6 6 0 0 1 104 22 Z' stroke='%237C3AED' stroke-opacity='0.08' stroke-width='1.5' stroke-linejoin='round'/%3E%3Ccircle cx='44' cy='96' r='3' fill='%23E1306C' fill-opacity='0.075'/%3E%3Ccircle cx='132' cy='116' r='8' stroke='%23E1306C' stroke-opacity='0.07' stroke-width='1.5'/%3E%3Ccircle cx='88' cy='76' r='2.5' fill='%237C3AED' fill-opacity='0.08'/%3E%3Cpath d='M16 132 Q34 118 52 132' stroke='%237C3AED' stroke-opacity='0.075' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M124 78 L125.5 82.5 L130 84 L125.5 85.5 L124 90 L122.5 85.5 L118 84 L122.5 82.5 Z' fill='%23E1306C' fill-opacity='0.075'/%3E%3Crect x='76' y='126' width='11' height='11' rx='3' transform='rotate(20 81.5 131.5)' stroke='%237C3AED' stroke-opacity='0.075' stroke-width='1.4'/%3E%3C/svg%3E"),
+    radial-gradient(circle at 20% 20%, rgba(225, 48, 108, 0.045), transparent 55%),
+    radial-gradient(circle at 80% 80%, rgba(124, 58, 237, 0.055), transparent 55%);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-size: 160px 160px, 100% 100%, 100% 100%;
+}
+html[data-theme='dark'] .chat-history {
+  background-color: #14101D;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160' fill='none'%3E%3Cpath d='M28 18 L30 24 L36 26 L30 28 L28 34 L26 28 L20 26 L26 24 Z' fill='%23A78BFA' fill-opacity='0.075'/%3E%3Cpath d='M104 22 H126 A6 6 0 0 1 132 28 V40 A6 6 0 0 1 126 46 H114 L108 51 V46 H104 A6 6 0 0 1 98 40 V28 A6 6 0 0 1 104 22 Z' stroke='%23A78BFA' stroke-opacity='0.08' stroke-width='1.5' stroke-linejoin='round'/%3E%3Ccircle cx='44' cy='96' r='3' fill='%23FB7185' fill-opacity='0.06'/%3E%3Ccircle cx='132' cy='116' r='8' stroke='%23FB7185' stroke-opacity='0.06' stroke-width='1.5'/%3E%3Ccircle cx='88' cy='76' r='2.5' fill='%23A78BFA' fill-opacity='0.08'/%3E%3Cpath d='M16 132 Q34 118 52 132' stroke='%23A78BFA' stroke-opacity='0.07' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M124 78 L125.5 82.5 L130 84 L125.5 85.5 L124 90 L122.5 85.5 L118 84 L122.5 82.5 Z' fill='%23FB7185' fill-opacity='0.06'/%3E%3Crect x='76' y='126' width='11' height='11' rx='3' transform='rotate(20 81.5 131.5)' stroke='%23A78BFA' stroke-opacity='0.075' stroke-width='1.4'/%3E%3C/svg%3E"),
+    radial-gradient(circle at 20% 20%, rgba(251, 113, 133, 0.04), transparent 55%),
+    radial-gradient(circle at 80% 80%, rgba(139, 92, 246, 0.07), transparent 55%);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-size: 160px 160px, 100% 100%, 100% 100%;
 }
 .chat-date-separator { margin: 10px 0 6px; display: flex; justify-content: center; }
 .chat-date-separator span {
@@ -317,6 +332,7 @@ html[data-theme='dark'] .conversation-selected {
   text-align: center;
   background: var(--bg-canvas);
 }
+.chat-start-hint { background: transparent; }
 .chat-start-hint > img { width: 80px; height: 80px; border-radius: 50%; object-fit: cover; border: 3px solid var(--bg-surface); box-shadow: var(--shadow-card); }
 .chat-start-hint h2,
 .chat-no-selection h2 { margin: 14px 0 6px; font-size: 20px; font-weight: 700; }
