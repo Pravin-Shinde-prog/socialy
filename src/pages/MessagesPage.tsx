@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, Bell, Bookmark, Compass, House, LogOut, MessageCircle, Plus, Search, Send, Settings } from 'lucide-react'
+import { ArrowLeft, MessageCircle, Plus, Search, Send } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
+import MobileNav from '../components/MobileNav'
 import CreatePostModal from '../components/CreatePostModal'
 import { useAuth } from '../context/AuthContext'
 import { useSocial } from '../context/SocialContext'
@@ -133,7 +134,7 @@ export default function MessagesPage() {
         </> : <div className="chat-no-selection"><span><MessageCircle size={34} /></span><h2>Your messages</h2><p>Choose a conversation or search for someone to message.</p></div>}
       </section>
     </main>
-    <nav className="mobile-nav" aria-label="Mobile navigation"><Link to="/"><House size={23} /></Link><Link to="/explore" aria-label="Explore"><Compass size={23} /></Link><Link to="/explore" aria-label="Search"><Search size={23} /></Link><button aria-label="Create" onClick={() => setCreateOpen(true)}><Plus size={24} /></button><Link to="/messages" aria-label={`Messages${social.unreadMessageCount ? `, ${social.unreadMessageCount} unread` : ''}`} className="mobile-message-link mobile-active"><MessageCircle size={23} />{social.unreadMessageCount > 0 && <span className="notification-badge">{social.unreadMessageCount > 99 ? '99+' : social.unreadMessageCount}</span>}</Link><Link to="/saved" aria-label="Saved posts"><Bookmark size={23} /></Link><Link to="/notifications" aria-label={`Notifications${social.unreadNotificationCount ? `, ${social.unreadNotificationCount} unread` : ''}`} className="mobile-notification-link"><Bell size={23} />{social.unreadNotificationCount > 0 && <span className="notification-badge">{social.unreadNotificationCount}</span>}</Link><Link to="/settings" aria-label="Settings"><Settings size={23} /></Link><Link aria-label="Profile" className="mobile-profile" to={`/profile/${encodeURIComponent(profile.username)}`}><img className="mobile-avatar" src={profile.avatar} alt="" /></Link><button className="mobile-logout" aria-label="Log out" onClick={logout}><LogOut size={20} /></button></nav>
+    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} onLogout={logout} />
     {createOpen && <CreatePostModal user={profile} onClose={() => setCreateOpen(false)} onCreate={social.addPost} />}
   </div>
 }

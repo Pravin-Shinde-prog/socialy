@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Bell, Bookmark, Check, Compass, House, LogOut, MessageCircle, Plus, Search, Settings, X } from 'lucide-react'
+import { Bell, Check, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
+import MobileNav from '../components/MobileNav'
 import CreatePostModal from '../components/CreatePostModal'
 import { useAuth } from '../context/AuthContext'
 import { useSocial } from '../context/SocialContext'
@@ -55,7 +56,7 @@ export default function NotificationsPage() {
         </article>
       })}{social.hasMoreNotifications && <button className="load-more-posts" disabled={social.notificationsLoading} onClick={() => { void social.loadMoreNotifications() }}>{social.notificationsLoading ? 'Loading…' : 'Load more notifications'}</button>}</section> : social.incomingFollowRequests.length === 0 && <div className="notifications-empty"><span><Bell size={26} /></span><h2>No notifications yet</h2><p>When someone follows you, requests to follow, or interacts with your posts, you’ll see it here.</p></div>}
     </main>
-    <nav className="mobile-nav" aria-label="Mobile navigation"><Link to="/"><House size={23} /></Link><Link to="/explore" aria-label="Explore"><Compass size={23} /></Link><Link to="/explore" aria-label="Search"><Search size={23} /></Link><button aria-label="Create" onClick={() => setCreateOpen(true)}><Plus size={24} /></button><Link to="/messages" aria-label={`Messages${social.unreadMessageCount ? `, ${social.unreadMessageCount} unread` : ''}`} className="mobile-message-link"><MessageCircle size={23} />{social.unreadMessageCount > 0 && <span className="notification-badge">{social.unreadMessageCount > 99 ? '99+' : social.unreadMessageCount}</span>}</Link><Link to="/saved" aria-label="Saved posts"><Bookmark size={23} /></Link><Link to="/notifications" aria-label="Notifications" className="mobile-active mobile-notification-link"><Bell size={23} />{social.unreadNotificationCount > 0 && <span className="notification-badge">{social.unreadNotificationCount}</span>}</Link><Link to="/settings" aria-label="Settings"><Settings size={23} /></Link><Link aria-label="Profile" className="mobile-profile" to={`/profile/${encodeURIComponent(profile.username)}`}><img className="mobile-avatar" src={profile.avatar} alt="" /></Link><button className="mobile-logout" aria-label="Log out" onClick={logout}><LogOut size={20} /></button></nav>
+    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} onLogout={logout} />
     {createOpen && <CreatePostModal user={profile} onClose={() => setCreateOpen(false)} onCreate={social.addPost} />}
   </div>
 }
