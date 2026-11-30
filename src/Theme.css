@@ -1,34 +1,89 @@
-html[data-theme='dark'] { color-scheme: dark; background: #111; color: #ededed; }
-html[data-theme='dark'] body, html[data-theme='dark'] #root { background: #111; color: #ededed; }
-html[data-theme='dark'] .app-shell, html[data-theme='dark'] .profile-page, html[data-theme='dark'] .explore-column, html[data-theme='dark'] .notifications-page, html[data-theme='dark'] .saved-page, html[data-theme='dark'] .settings-page { background: #111; color: #ededed; }
-html[data-theme='dark'] .right-sidebar, html[data-theme='dark'] .mobile-header, html[data-theme='dark'] .mobile-nav, html[data-theme='dark'] .post, html[data-theme='dark'] .stories, html[data-theme='dark'] .composer-trigger, html[data-theme='dark'] .feed-empty, html[data-theme='dark'] .settings-card, html[data-theme='dark'] .conversation-panel, html[data-theme='dark'] .chat-panel, html[data-theme='dark'] .explore-suggestion-card, html[data-theme='dark'] .explore-user-list, html[data-theme='dark'] .explore-empty-card, html[data-theme='dark'] .explore-post-dialog, html[data-theme='dark'] .profile-summary, html[data-theme='dark'] .profile-empty, html[data-theme='dark'] .follow-requests-section, html[data-theme='dark'] .notification-list, html[data-theme='dark'] .notifications-empty, html[data-theme='dark'] .saved-empty, html[data-theme='dark'] .profile-edit-modal, html[data-theme='dark'] .connections-modal, html[data-theme='dark'] .edit-post-modal, html[data-theme='dark'] .delete-post-dialog, html[data-theme='dark'] .settings-confirm-dialog, html[data-theme='dark'] .deleted-post-notice { background: #191919; color: #ededed; }
-html[data-theme='dark'] .right-sidebar, html[data-theme='dark'] .post, html[data-theme='dark'] .stories, html[data-theme='dark'] .composer-trigger, html[data-theme='dark'] .feed-empty, html[data-theme='dark'] .feed-heading, html[data-theme='dark'] .comment-form, html[data-theme='dark'] .current-user, html[data-theme='dark'] .site-footer, html[data-theme='dark'] .conversation-panel, html[data-theme='dark'] .messages-workspace, html[data-theme='dark'] .settings-card, html[data-theme='dark'] .explore-suggestion-card, html[data-theme='dark'] .explore-user-list, html[data-theme='dark'] .explore-user-row, html[data-theme='dark'] .explore-tile, html[data-theme='dark'] .explore-empty-card, html[data-theme='dark'] .follow-requests-section, html[data-theme='dark'] .follow-requests-section > h2, html[data-theme='dark'] .follow-request-item, html[data-theme='dark'] .notification-list, html[data-theme='dark'] .notification-item, html[data-theme='dark'] .notifications-empty, html[data-theme='dark'] .saved-empty, html[data-theme='dark'] .profile-summary, html[data-theme='dark'] .profile-empty, html[data-theme='dark'] .profile-post-tab, html[data-theme='dark'] .profile-modal-header, html[data-theme='dark'] .edit-post-modal > header, html[data-theme='dark'] .chat-header, html[data-theme='dark'] .conversation-panel-header { border-color: #2e2e32; }
-html[data-theme='dark'] .sidebar { background: #171020; border-color: #2c2138; color: #EAE3F0; }
-html[data-theme='dark'] h1, html[data-theme='dark'] h2, html[data-theme='dark'] h3, html[data-theme='dark'] strong, html[data-theme='dark'] .post-copy, html[data-theme='dark'] .profile-bio, html[data-theme='dark'] .profile-stats, html[data-theme='dark'] .nav-item, html[data-theme='dark'] .connection-row, html[data-theme='dark'] .notification-message, html[data-theme='dark'] .conversation-row, html[data-theme='dark'] .chat-participant-link { color: #ededed; }
-html[data-theme='dark'] p, html[data-theme='dark'] small, html[data-theme='dark'] time, html[data-theme='dark'] .profile-empty p, html[data-theme='dark'] .connections-empty, html[data-theme='dark'] .settings-card > header p, html[data-theme='dark'] .settings-demo-note, html[data-theme='dark'] .settings-hint, html[data-theme='dark'] .settings-switch-row small, html[data-theme='dark'] .settings-select-row small, html[data-theme='dark'] .notifications-empty p, html[data-theme='dark'] .message-total-unread, html[data-theme='dark'] .conversation-copy small { color: #aaa; }
-html[data-theme='dark'] .connection-row:hover, html[data-theme='dark'] .conversation-row:hover, html[data-theme='dark'] .conversation-selected, html[data-theme='dark'] .mobile-nav button:hover, html[data-theme='dark'] .mobile-nav > a:hover, html[data-theme='dark'] .message-person-result:hover, html[data-theme='dark'] .explore-user-row:hover { background: #26262a; }
-html[data-theme='dark'] .sidebar .nav-item { color: #EAE3F0; }
-html[data-theme='dark'] .sidebar .nav-item:hover { background: #281d33; color: #FFFFFF; }
-html[data-theme='dark'] .sidebar .nav-active { background: #3d2a4f; color: #FFFFFF; box-shadow: 0 2px 10px rgb(0 0 0 / 32%); }
-html[data-theme='dark'] .profile-edit-button, html[data-theme='dark'] .profile-follow-button.is-following, html[data-theme='dark'] .profile-follow-button.is-requested, html[data-theme='dark'] .explore-follow-btn.is-following, html[data-theme='dark'] .explore-follow-btn.is-requested, html[data-theme='dark'] .load-more-posts, html[data-theme='dark'] .mark-all-read, html[data-theme='dark'] .notification-read-button, html[data-theme='dark'] .follow-request-reject, html[data-theme='dark'] .settings-secondary, html[data-theme='dark'] .edit-post-cancel, html[data-theme='dark'] .delete-post-cancel, html[data-theme='dark'] .replace-post-image, html[data-theme='dark'] .message-search, html[data-theme='dark'] .chat-message-incoming .chat-message-bubble { border-color: #3b3b3f; background: #26262a; color: #ededed; }
-html[data-theme='dark'] .explore-search, html[data-theme='dark'] .settings-form input, html[data-theme='dark'] .settings-confirm-dialog input, html[data-theme='dark'] .edit-post-modal textarea, html[data-theme='dark'] .settings-select-row select, html[data-theme='dark'] .chat-composer { border-color: #3b3b3b; background: #202020; color: #ededed; }
-html[data-theme='dark'] .settings-form input[readonly] { background: #262626; color: #aaa; }
-html[data-theme='dark'] .settings-switch-row, html[data-theme='dark'] .settings-select-row, html[data-theme='dark'] .settings-heading, html[data-theme='dark'] .settings-card, html[data-theme='dark'] .notification-list, html[data-theme='dark'] .notification-item, html[data-theme='dark'] .saved-heading { border-color: #343434; }
-html[data-theme='dark'] .theme-options label { border-color: #414141; background: #202020; color: #ededed; }
-html[data-theme='dark'] .theme-options label.theme-option-selected { border-color: #1688d4; background: #102538; }
-html[data-theme='dark'] .notification-unread { background: #172633; }
-html[data-theme='dark'] .chat-message-outgoing .chat-message-bubble { border-color: #1688d4; background: #1677bd; color: white; }
-html[data-theme='dark'] .profile-empty-icon, html[data-theme='dark'] .notifications-empty > span, html[data-theme='dark'] .saved-empty > span, html[data-theme='dark'] .chat-no-selection > span { border-color: #aaa; }
-html[data-theme='dark'] .profile-post-section, html[data-theme='dark'] .profile-post-grid, html[data-theme='dark'] .profile-grid-post { background: #111; }
-html[data-theme='dark'] .post-image-wrap, html[data-theme='dark'] .profile-grid-post { border-color: #333; background: #202020; }
-html[data-theme='dark'] .post-options-menu { border-color: #383838; background: #222; }html[data-theme='dark'] .post-options-menu button { color: #ededed; }
-html[data-theme='dark'] .saved-empty a, html[data-theme='dark'] .chat-start-hint a { color: #4ca9ec; }
-html[data-theme='dark'] .auth-page, html[data-theme='dark'] .auth-content { background: #111; color: #ededed; }
-html[data-theme='dark'] .auth-visual { background: linear-gradient(145deg, #211923 0%, #24191f 42%, #211d18 100%); }
-html[data-theme='dark'] .auth-visual-content h1, html[data-theme='dark'] .auth-brand, html[data-theme='dark'] .auth-card h2 { color: #f2edf2; }
-html[data-theme='dark'] .auth-visual-subtitle, html[data-theme='dark'] .auth-friends, html[data-theme='dark'] .auth-switch, html[data-theme='dark'] .remember-option { color: #b7aeb7; }
-html[data-theme='dark'] .auth-card, html[data-theme='dark'] .auth-switch { border-color: #39313a; background: #191719; }
-html[data-theme='dark'] .auth-field { color: #d8d1d7; }
-html[data-theme='dark'] .auth-field > input, html[data-theme='dark'] .password-wrap { border-color: #403942; background: #211f21; color: #ededed; }
-html[data-theme='dark'] .auth-field > input, html[data-theme='dark'] .password-wrap input { color: #ededed; }
-html[data-theme='dark'] .auth-divider span { background: #39313a; }
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #110E17;
+  --bg-surface: #1A1523;
+  --bg-subtle: #251E32;
+  --bg-hover: #302740;
+  --bg-unread: #231B32;
+
+  --bg-sidebar: #16101E;
+  --border-sidebar: #2B2038;
+  --bg-sidebar-hover: #281D33;
+  --bg-sidebar-active: #3D2A4F;
+  --text-sidebar: #EAE3F0;
+
+  --border-subtle: #2D253B;
+  --border-strong: #3F3452;
+
+  --text-primary: #F3EFFA;
+  --text-secondary: #A59BB5;
+  --text-muted: #847996;
+
+  --accent-purple: #8B5CF6;
+  --accent-purple-hover: #7C3AED;
+  --accent-purple-soft: rgba(139, 92, 246, 0.18);
+  --accent-coral: #FB7185;
+  --accent-coral-soft: rgba(251, 113, 133, 0.14);
+
+  --status-danger-soft: rgba(220, 38, 38, 0.16);
+  --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 10px 28px rgba(0, 0, 0, 0.42);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.56);
+
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+html[data-theme='dark'] body,
+html[data-theme='dark'] #root {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+html[data-theme='dark'] .auth-visual {
+  background: linear-gradient(145deg, #1E1629 0%, #241724 45%, #1E1922 100%);
+}
+html[data-theme='dark'] .auth-visual-content h1,
+html[data-theme='dark'] .auth-brand,
+html[data-theme='dark'] .auth-card h2 {
+  color: var(--text-primary);
+}
+html[data-theme='dark'] .auth-visual-subtitle,
+html[data-theme='dark'] .auth-friends,
+html[data-theme='dark'] .auth-switch,
+html[data-theme='dark'] .remember-option {
+  color: var(--text-secondary);
+}
+html[data-theme='dark'] .auth-card,
+html[data-theme='dark'] .auth-switch {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface);
+}
+html[data-theme='dark'] .auth-field { color: var(--text-primary); }
+html[data-theme='dark'] .auth-field > input,
+html[data-theme='dark'] .password-wrap {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+html[data-theme='dark'] .auth-field > input,
+html[data-theme='dark'] .password-wrap input { color: var(--text-primary); }
+html[data-theme='dark'] .auth-divider span { background: var(--border-subtle); }
+html[data-theme='dark'] .post-options-menu,
+html[data-theme='dark'] .profile-options-menu,
+html[data-theme='dark'] .sidebar-more-menu {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+html[data-theme='dark'] .explore-dialog-close {
+  background: rgba(26, 21, 35, 0.92);
+  color: var(--text-primary);
+}
+html[data-theme='dark'] .theme-options label.theme-option-selected {
+  border-color: var(--accent-purple);
+  background: var(--accent-purple-soft);
+}
+html[data-theme='dark'] .activity-indicator,
+html[data-theme='dark'] .profile-activity-indicator {
+  color: #4ADE80 !important;
+}

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Compass, Heart, MessageCircle, Plus, Search, X } from 'lucide-react'
+import { Compass, Heart, MessageCircle, Search, X } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
+import MobileHeader from '../components/MobileHeader'
 import MobileNav from '../components/MobileNav'
 import Avatar from '../components/Avatar'
 import CreatePostModal from '../components/CreatePostModal'
@@ -46,7 +47,7 @@ export default function ExplorePage() {
 
   return <div className="app-shell explore-shell">
     <Sidebar onCreate={() => setCreateOpen(true)} user={profile} onLogout={logout} />
-    <header className="mobile-header"><Link className="brand" to="/"><span className="brand-mark"><Compass size={21} /></span><span className="brand-word">Explore</span></Link><button className="icon-button" aria-label="Create post" onClick={() => setCreateOpen(true)}><Plus size={24} /></button></header>
+    <MobileHeader />
     <main className="explore-column">
       <header className="explore-heading"><div><h1>Explore</h1><p>Search people and discover posts across Socialy.</p></div></header>
       <label className="explore-search"><Search size={18} /><input value={query} onChange={(event) => { setQuery(event.target.value); setUserSearchError('') }} placeholder="Search people by name or username, or filter posts…" aria-label="Search users and posts" />{query && <button type="button" aria-label="Clear search" onClick={() => { setQuery(''); setUserSearchError('') }}><X size={17} /></button>}</label>
@@ -55,7 +56,7 @@ export default function ExplorePage() {
         {userSearchError && <p className="explore-empty" role="status">{userSearchError}</p>}
         {matchingUsers.length > 0 && <section className="explore-user-results"><h2>People</h2><div className="explore-user-list">{matchingUsers.map((person) => <Link className="explore-user-row" to={`/profile/${encodeURIComponent(person.username)}`} key={person.id}><Avatar src={person.avatar} alt="" size="medium" /><span><strong>{person.username}</strong><small>{person.name}</small></span></Link>)}</div></section>}
         {matchingPosts.length > 0 && <section className="explore-post-results"><h2>Posts</h2><div className="explore-grid">{matchingPosts.map((post) => <button className="explore-tile" key={post.id} onClick={() => openPost(post.id)} aria-label={`Open post by ${post.user.username}`}><img src={post.image} alt={post.caption || `Post by ${post.user.username}`} /><span className="explore-tile-overlay"><b><Heart size={15} fill="currentColor" /> {post.likes}</b><b><MessageCircle size={15} fill="currentColor" /> {post.commentCount ?? post.comments.length}</b></span></button>)}</div></section>}
-        {matchingUsers.length === 0 && matchingPosts.length === 0 && <div className="explore-empty-card"><Search size={26} /><h2>No results found</h2><p>No people or posts matched “{query.trim()}”.</p></div>}
+        {matchingUsers.length === 0 && matchingPosts.length === 0 && <div className="explore-empty-card"><span className="explore-empty-icon"><Search size={26} /></span><h2>No results found</h2><p>No people or posts matched “{query.trim()}”.</p></div>}
       </div> : <>
         {suggestedUsers.length > 0 && <section className="explore-suggestions" aria-label="Suggested people">
           <div className="explore-section-header"><h2>Suggested for you</h2><span>People on Socialy</span></div>
@@ -75,12 +76,12 @@ export default function ExplorePage() {
         </section>}
         <section className="explore-discovery">
           <div className="explore-section-header"><h2>Discover posts</h2><span>Recent moments from the community</span></div>
-          {social.exploreLoading && posts.length === 0 ? <p className="explore-empty" role="status">Loading posts…</p> : posts.length ? <div className="explore-grid">{posts.map((post) => <button className="explore-tile" key={post.id} onClick={() => openPost(post.id)} aria-label={`Open post by ${post.user.username}`}><img src={post.image} alt={post.caption || `Post by ${post.user.username}`} /><span className="explore-tile-overlay"><b><Heart size={15} fill="currentColor" /> {post.likes}</b><b><MessageCircle size={15} fill="currentColor" /> {post.commentCount ?? post.comments.length}</b></span></button>)}</div> : <div className="explore-empty-card"><Compass size={26} /><h2>Nothing to explore yet</h2><p>Posts shared by public accounts and people you follow will appear here.</p></div>}
+          {social.exploreLoading && posts.length === 0 ? <p className="explore-empty" role="status">Loading posts…</p> : posts.length ? <div className="explore-grid">{posts.map((post) => <button className="explore-tile" key={post.id} onClick={() => openPost(post.id)} aria-label={`Open post by ${post.user.username}`}><img src={post.image} alt={post.caption || `Post by ${post.user.username}`} /><span className="explore-tile-overlay"><b><Heart size={15} fill="currentColor" /> {post.likes}</b><b><MessageCircle size={15} fill="currentColor" /> {post.commentCount ?? post.comments.length}</b></span></button>)}</div> : <div className="explore-empty-card"><span className="explore-empty-icon"><Compass size={26} /></span><h2>Nothing to explore yet</h2><p>Posts shared by public accounts and people you follow will appear here.</p></div>}
           {social.hasMoreExplorePosts && <button className="load-more-posts" disabled={social.exploreLoading} onClick={() => { void social.loadMoreExplorePosts() }}>{social.exploreLoading ? 'Loading…' : 'Load more posts'}</button>}
         </section>
       </>}
     </main>
-    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} onLogout={logout} />
+    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} />
     {selectedPost && <div className="explore-post-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closePost() }}><section className="explore-post-dialog" role="dialog" aria-modal="true" aria-label="Post details"><button className="explore-dialog-close" aria-label="Close post" onClick={closePost}><X size={22} /></button><div className="explore-dialog-card"><PostCard post={selectedPost} currentUserId={user!.id} isLiked={social.isPostLiked(selectedPost.id)} isSaved={social.isPostSaved(selectedPost.id)} isOwner={social.canManagePost(selectedPost.id)} onLike={social.toggleLike} onSave={social.toggleSavedPost} onComment={social.addComment} onDeleteComment={social.deleteComment} onEdit={social.editPost} onDelete={social.deletePost} /></div></section></div>}
     {selectedPostId && !selectedPost && <div className="explore-post-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closePost() }}><section className="deleted-post-notice" role="status"><p>This post is no longer available.</p><button onClick={closePost}>Close</button></section></div>}
     {createOpen && <CreatePostModal user={profile} onClose={() => setCreateOpen(false)} onCreate={social.addPost} />}

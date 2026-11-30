@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Plus, Sparkles } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { Link, Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import Sidebar from './components/Sidebar'
+import MobileHeader from './components/MobileHeader'
 import MobileNav from './components/MobileNav'
 import Stories from './components/Stories'
 import PostCard from './components/PostCard'
@@ -44,10 +45,10 @@ function HomeFeed() {
     .filter((post) => feedTab === 'all' || post.user.id === user!.id || followedIds.includes(post.user.id))
   return <div className="app-shell" id="home">
     <Sidebar onCreate={() => setCreateOpen(true)} user={profile} onLogout={logout} />
-    <header className="mobile-header"><a className="brand" href="#home"><span className="brand-mark"><Sparkles size={21} /></span><span className="brand-word">socialy</span></a><button className="icon-button" aria-label="Create post" onClick={() => setCreateOpen(true)}><Plus size={24} /></button></header>
+    <MobileHeader />
     <main className="feed-column"><Stories user={profile} /><button className="composer-trigger" onClick={() => setCreateOpen(true)}><img className="composer-avatar" src={profile.avatar} alt="" /><span>Share a moment, {profile.name.split(' ')[0]}…</span><span className="composer-action"><Plus size={17} /> Create post</span></button><div className="feed-heading" role="tablist" aria-label="Feed posts"><button role="tab" aria-selected={feedTab === 'all'} className={feedTab === 'all' ? 'feed-tab-active' : ''} onClick={() => setFeedTab('all')}>All</button><button role="tab" aria-selected={feedTab === 'following'} className={feedTab === 'following' ? 'feed-tab-active' : ''} onClick={() => setFeedTab('following')}>Following</button></div>{social.postsError && <p className="feed-error" role="alert">{social.postsError}</p>}{social.postsLoading && posts.length === 0 ? <div className="feed-empty" role="status">Loading posts…</div> : posts.length ? <div className="posts-list">{posts.map((post) => <PostCard key={post.id} post={post} currentUserId={user!.id} isLiked={social.isPostLiked(post.id)} isSaved={social.isPostSaved(post.id)} isOwner={social.canManagePost(post.id)} onLike={social.toggleLike} onSave={social.toggleSavedPost} onComment={social.addComment} onDeleteComment={social.deleteComment} onEdit={social.editPost} onDelete={social.deletePost} />)}{social.hasMorePosts && <button className="load-more-posts" disabled={social.postsLoading} onClick={() => { void social.loadMorePosts() }}>{social.postsLoading ? 'Loading…' : 'Load more posts'}</button>}</div> : <div className="feed-empty"><strong>{feedTab === 'following' && followedIds.length === 0 ? 'Your Following feed is ready' : 'No posts to show yet'}</strong><p>{feedTab === 'following' && followedIds.length === 0 ? 'Follow people to see their posts here. Your own posts will appear here too.' : 'Posts shared by registered users will appear here.'}</p><Link to="/explore">Explore people and posts</Link></div>}</main>
     <RightSidebar user={profile} onLogout={logout} />
-    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} onLogout={logout} />
+    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} />
     {createOpen && <CreatePostModal user={profile} onClose={() => setCreateOpen(false)} onCreate={social.addPost} />}
   </div>
 }

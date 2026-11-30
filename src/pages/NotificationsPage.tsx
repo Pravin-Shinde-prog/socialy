@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Bell, Check, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
+import MobileHeader from '../components/MobileHeader'
 import MobileNav from '../components/MobileNav'
 import CreatePostModal from '../components/CreatePostModal'
 import { useAuth } from '../context/AuthContext'
@@ -34,6 +35,7 @@ export default function NotificationsPage() {
 
   return <div className="app-shell notification-shell">
     <Sidebar onCreate={() => setCreateOpen(true)} user={profile} onLogout={logout} />
+    <MobileHeader />
     <main className="notifications-page">
       <header className="notifications-heading"><div><h1>Notifications</h1><p>{social.unreadNotificationCount ? `${social.unreadNotificationCount} unread` : 'You’re all caught up'}</p></div>{social.unreadNotificationCount > 0 && <button className="mark-all-read" onClick={() => { void social.markAllNotificationsRead() }}>Mark all as read</button>}</header>
       {social.notificationsError && <p className="feed-error" role="alert">{social.notificationsError}</p>}
@@ -50,13 +52,13 @@ export default function NotificationsPage() {
         const destination = notification.type === 'follow' || notification.type === 'follow_request_accepted' ? `/profile/${encodeURIComponent(actor?.username ?? notification.actorUsername)}` : `/explore?post=${encodeURIComponent(notification.postId ?? '')}`
         const message = notification.type === 'follow' ? 'started following you' : notification.type === 'follow_request_accepted' ? 'accepted your follow request' : notification.type === 'like' ? 'liked your post' : `commented${notification.commentText ? `: “${notification.commentText}”` : ' on your post'}`
         return <article key={notification.id} className={`notification-item ${notification.read ? '' : 'notification-unread'}`}>
-          <Link to={destination} className="notification-link" onClick={() => { void social.markNotificationRead(notification.id) }}><img src={actor?.avatar ?? notification.actorAvatar} alt="" /><span className="notification-message"><strong>{actor?.username ?? notification.actorUsername}</strong> {message}<time>{timeAgo(notification.createdAt)}</time></span>{notification.postImageUrl && <img className="notification-post-thumb" src={notification.postImageUrl} alt="" style={{ width: 40, height: 40, borderRadius: 6, objectFit: 'cover', marginLeft: 'auto' }} />}</Link>
+          <Link to={destination} className="notification-link" onClick={() => { void social.markNotificationRead(notification.id) }}><img src={actor?.avatar ?? notification.actorAvatar} alt="" /><span className="notification-message"><strong>{actor?.username ?? notification.actorUsername}</strong> {message}<time>{timeAgo(notification.createdAt)}</time></span>{notification.postImageUrl && <img className="notification-post-thumb" src={notification.postImageUrl} alt="" />}</Link>
           {!notification.read && <button className="notification-read-button" onClick={() => { void social.markNotificationRead(notification.id) }}>Mark as read</button>}
           {!notification.read && <span className="notification-unread-dot" aria-label="Unread" />}
         </article>
       })}{social.hasMoreNotifications && <button className="load-more-posts" disabled={social.notificationsLoading} onClick={() => { void social.loadMoreNotifications() }}>{social.notificationsLoading ? 'Loading…' : 'Load more notifications'}</button>}</section> : social.incomingFollowRequests.length === 0 && <div className="notifications-empty"><span><Bell size={26} /></span><h2>No notifications yet</h2><p>When someone follows you, requests to follow, or interacts with your posts, you’ll see it here.</p></div>}
     </main>
-    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} onLogout={logout} />
+    <MobileNav profile={profile} onCreate={() => setCreateOpen(true)} />
     {createOpen && <CreatePostModal user={profile} onClose={() => setCreateOpen(false)} onCreate={social.addPost} />}
   </div>
 }

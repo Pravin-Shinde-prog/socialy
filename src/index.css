@@ -1,3 +1,57 @@
 @import "tailwindcss";
 
-:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#262626;background:#fff;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}html{min-width:320px;background:#fff}body{margin:0;min-width:320px;min-height:100vh}button,input,textarea{font:inherit}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #a535c5;outline-offset:2px}::selection{background:#f7d8eb}
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  --bg-canvas: #F8F7FA;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F3F0F7;
+  --bg-hover: #ECE7F4;
+  --bg-unread: #F6F2FC;
+
+  --bg-sidebar: #21182B;
+  --border-sidebar: #382B45;
+  --bg-sidebar-hover: #34263F;
+  --bg-sidebar-active: #49335C;
+  --text-sidebar: #EAE3F0;
+
+  --border-subtle: #EAE6F0;
+  --border-strong: #D7D0E2;
+
+  --text-primary: #1C1624;
+  --text-secondary: #6B6278;
+  --text-muted: #8E849C;
+
+  --accent-purple: #6D28D9;
+  --accent-purple-hover: #5B21B6;
+  --accent-purple-soft: rgba(109, 40, 217, 0.12);
+  --accent-coral: #E1306C;
+  --accent-coral-soft: #FFF1F5;
+  --brand-gradient: linear-gradient(135deg, #FF6B6B 0%, #E1306C 48%, #7C3AED 100%);
+
+  --status-success: #16A34A;
+  --status-danger: #DC2626;
+  --status-danger-soft: #FEF2F2;
+
+  --shadow-card: 0 2px 12px rgba(24, 16, 36, 0.04);
+  --shadow-card-hover: 0 8px 24px rgba(24, 16, 36, 0.08);
+  --shadow-modal: 0 20px 56px rgba(20, 12, 32, 0.22);
+
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+html { min-width: 320px; background: var(--bg-canvas); }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--bg-canvas); color: var(--text-primary); }
+h1, h2, h3 { font-family: var(--font-display); }
+button, input, textarea, select { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent-purple);
+  outline-offset: 2px;
+}
+::selection { background: #F5DDF0; color: #1C1624; }

@@ -1,3 +1,151 @@
-.post-options { position: relative; margin-left: auto; }.post-options .more-button { margin-left: 0; }.post-options-menu { position: absolute; z-index: 12; top: 38px; right: 0; width: 155px; padding: 5px; border: 1px solid #e5e5e5; border-radius: 8px; background: white; box-shadow: 0 6px 22px rgb(0 0 0 / 14%); }.post-options-menu button { width: 100%; min-height: 36px; padding: 0 9px; display: flex; align-items: center; gap: 8px; border: 0; border-radius: 5px; background: transparent; color: #262626; text-align: left; font-size: 12px; cursor: pointer; }.post-options-menu button:hover { background: #f5f5f5; }.post-options-menu .post-delete-option { color: #d9233c; }
-.post-modal-backdrop { position: fixed; z-index: 50; inset: 0; padding: 18px; display: grid; place-items: center; background: rgb(0 0 0 / 58%); backdrop-filter: blur(4px); }.edit-post-modal, .delete-post-dialog { width: min(100%, 440px); max-height: calc(100dvh - 36px); overflow: auto; border-radius: 16px; background: #fff; box-shadow: 0 16px 48px rgb(0 0 0 / 26%); }.edit-post-modal > header { height: 52px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #efefef; }.edit-post-modal h2, .delete-post-dialog h2 { margin: 0; font-size: 16px; font-weight: 650; }.edit-post-modal > header button { width: 33px; height: 33px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }.edit-post-modal > header button:hover { background: #f3f3f3; }.edit-post-modal form { padding: 17px 20px 20px; display: flex; align-items: stretch; flex-direction: column; gap: 9px; }.edit-post-preview { width: min(100%, 230px); height: 180px; align-self: center; border-radius: 6px; background: #f5f5f5; object-fit: contain; }.replace-post-image { width: fit-content; margin: 0 auto 6px; padding: 7px 10px; display: flex; align-items: center; gap: 6px; border: 0; border-radius: 6px; background: #f1f1f1; color: #262626; font-size: 12px; cursor: pointer; }.replace-post-image:hover { background: #e8e8e8; }.edit-post-modal label { font-size: 12px; font-weight: 650; }.edit-post-modal textarea { width: 100%; padding: 9px; border: 1px solid #dbdbdb; border-radius: 7px; color: #262626; font-size: 13px; resize: vertical; }.edit-post-modal small { align-self: flex-end; color: #8e8e8e; font-size: 10px; }.edit-post-error { margin: 0; color: #c62845; font-size: 12px; }.edit-post-modal footer { margin-top: 5px; display: flex; justify-content: flex-end; gap: 9px; }.edit-post-modal footer button, .delete-post-dialog > button { min-height: 35px; padding: 0 13px; border: 0; border-radius: 7px; font-size: 12px; font-weight: 650; cursor: pointer; }.edit-post-cancel, .delete-post-cancel { background: #efefef; color: #262626; }.edit-post-save { background: #0095f6; color: white; }.delete-post-dialog { width: min(100%, 360px); padding: 22px; text-align: center; }.delete-post-dialog p { margin: 9px 0 18px; color: #737373; font-size: 13px; line-height: 1.45; }.delete-post-dialog > button { width: 100%; margin-top: 7px; }.delete-post-dialog .delete-post-confirm { background: #ed4956; color: white; }.delete-post-dialog .delete-post-cancel { background: transparent; color: #262626; }
-.deleted-post-notice { width: min(100%, 380px); padding: 28px; border-radius: 10px; background: white; text-align: center; }.deleted-post-notice p { margin: 0 0 15px; color: #737373; font-size: 14px; }.deleted-post-notice button { padding: 8px 16px; border: 0; border-radius: 7px; background: #0095f6; color: white; font-size: 12px; font-weight: 650; cursor: pointer; }
+.post-options { position: relative; margin-left: auto; }
+.post-options .more-button { margin-left: 0; }
+.post-options-menu {
+  position: absolute;
+  z-index: 12;
+  top: 40px;
+  right: 0;
+  width: 164px;
+  padding: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-modal);
+}
+.post-options-menu button {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.post-options-menu button:hover { background: var(--bg-subtle); }
+.post-options-menu .post-delete-option { color: var(--status-danger); }
+
+.post-modal-backdrop {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  padding: 18px;
+  display: grid;
+  place-items: center;
+  background: rgba(18, 12, 28, 0.62);
+  backdrop-filter: blur(6px);
+}
+.edit-post-modal,
+.delete-post-dialog {
+  width: min(100%, 440px);
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal);
+}
+.edit-post-modal > header {
+  height: 54px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.edit-post-modal h2,
+.delete-post-dialog h2 { margin: 0; font-size: 17px; font-weight: 700; }
+.edit-post-modal > header button {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.edit-post-modal > header button:hover { background: var(--bg-subtle); }
+.edit-post-modal form { padding: 18px 20px 22px; display: flex; align-items: stretch; flex-direction: column; gap: 10px; }
+.edit-post-preview { width: min(100%, 240px); height: 184px; align-self: center; border-radius: 10px; background: var(--bg-subtle); object-fit: contain; }
+.replace-post-image {
+  width: fit-content;
+  margin: 0 auto 6px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.replace-post-image:hover { background: var(--bg-hover); }
+.edit-post-modal label { font-size: 12px; font-weight: 650; color: var(--text-primary); }
+.edit-post-modal textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 14px;
+  resize: vertical;
+}
+.edit-post-modal small { align-self: flex-end; color: var(--text-muted); font-size: 11px; }
+.edit-post-error { margin: 0; color: var(--status-danger); font-size: 12px; }
+.edit-post-modal footer { margin-top: 6px; display: flex; justify-content: flex-end; gap: 10px; }
+.edit-post-modal footer button,
+.delete-post-dialog > button {
+  min-height: 38px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.edit-post-cancel,
+.delete-post-cancel { background: var(--bg-subtle); color: var(--text-primary); }
+.edit-post-cancel:hover,
+.delete-post-cancel:hover { background: var(--bg-hover); }
+.edit-post-save { background: var(--accent-purple); color: #fff; }
+.edit-post-save:hover { background: var(--accent-purple-hover); }
+.delete-post-dialog { width: min(100%, 380px); padding: 24px; text-align: center; }
+.delete-post-dialog p { margin: 10px 0 18px; color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
+.delete-post-dialog > button { width: 100%; margin-top: 8px; }
+.delete-post-dialog .delete-post-confirm { background: var(--status-danger); color: #fff; }
+.delete-post-dialog .delete-post-cancel { background: var(--bg-subtle); color: var(--text-primary); }
+
+.deleted-post-notice {
+  width: min(100%, 380px);
+  padding: 28px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: center;
+  box-shadow: var(--shadow-modal);
+}
+.deleted-post-notice p { margin: 0 0 16px; color: var(--text-secondary); font-size: 14px; }
+.deleted-post-notice button {
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent-purple);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
