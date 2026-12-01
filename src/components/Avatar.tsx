@@ -18,7 +18,7 @@ function getAvatarInitials(label: string): string {
 
 export default function Avatar({ src, alt, name, size = 'medium', story = false }: AvatarProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
-  const trimmedSrc = src.trim()
+  const trimmedSrc = (src ?? '').trim()
   const showImage = Boolean(trimmedSrc) && failedSrc !== trimmedSrc
   const initials = getAvatarInitials(name?.trim() || alt.trim() || 'U')
 
