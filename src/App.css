@@ -188,11 +188,28 @@
 
 .avatar { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; overflow: hidden; border-radius: 50%; }
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.avatar-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #E1306C 0%, #7C3AED 100%);
+  color: #fff;
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: .02em;
+  user-select: none;
+}
 .avatar-small { width: 30px; height: 30px; }
+.avatar-small .avatar-fallback { font-size: 12px; }
 .avatar-medium { width: 38px; height: 38px; }
+.avatar-medium .avatar-fallback { font-size: 14px; }
 .avatar-large { width: 58px; height: 58px; }
+.avatar-large .avatar-fallback { font-size: 20px; }
 .avatar-story { padding: 2.5px; background: var(--brand-gradient); }
-.avatar-story img { border: 2px solid var(--bg-surface); }
+.avatar-story img,
+.avatar-story .avatar-fallback { border: 2px solid var(--bg-surface); }
 
 .composer-trigger {
   width: 100%;
